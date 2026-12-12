@@ -204,6 +204,7 @@ def run_pipeline(
     tuning_trials: int = 12,
     lstm_epochs: int = 6,
     execute_orders: bool = False,
+    confirm_live: bool = False,
     notify: bool = True,
     force_summary_notify: bool = False,
     export_offline_snapshot: bool = False,
@@ -235,7 +236,7 @@ def run_pipeline(
                 "Run '--mode online --train' first."
             )
         live_scored = _score_latest_live_bars(df_features=df_features, models_dir=models_dir)
-        broker = BinanceBroker(dry_run=not execute_orders)
+        broker = BinanceBroker(dry_run=not execute_orders, confirm_live=confirm_live)
         order_receipts = broker.execute_latest_signals(live_scored)
         if notifier is not None and order_receipts:
             notifier.notify_trades(order_receipts)
@@ -296,7 +297,7 @@ def run_pipeline(
 
     # Phase 5: Score newest closed candles (NOT stale labelled tail) for live broker execution
     live_scored = _score_latest_live_bars(df_features=df_features, models_dir=models_dir)
-    broker = BinanceBroker(dry_run=not execute_orders)
+    broker = BinanceBroker(dry_run=not execute_orders, confirm_live=confirm_live)
     order_receipts = broker.execute_latest_signals(live_scored)
 
     if notifier is not None:
@@ -396,6 +397,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "(otherwise always runs in DRY-RUN mode).",
     )
     parser.add_argument(
+        "--i-understand-live",
+        action="store_true",
+        help="Explicit confirmation required together with ALLOW_LIVE_TRADING=true "
+        "when BINANCE_TESTNET=false.",
+    )
+    parser.add_argument(
         "--no-notify",
         action="store_true",
         help="Disable Telegram/console alert dispatch.",
@@ -442,6 +449,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             tuning_trials=args.tuning_trials,
             lstm_epochs=args.lstm_epochs,
             execute_orders=args.execute_orders,
+            confirm_live=args.i_understand_live,
             notify=not args.no_notify,
             force_summary_notify=args.force_summary_notify,
             export_offline_snapshot=args.export_offline_snapshot,
