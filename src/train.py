@@ -1,52 +1,70 @@
-"""Multi-model training, hyperparameter tuning, and custom decision rules.
+"""Multi-model training, hyperparameter tuning, calibration, and decision rules.
 
 Phase 3 module for Aegis Alpha:
-- Chronological time-series split (Train: 2020-2024, Validation: 2025, Test: 2026).
-- Baseline models: DecisionTreeClassifier, RandomForestClassifier.
+- Chronological time-series split with 16-bar (4h) embargo before split boundaries
+  (Train: 2020-2024, Validation: 2025, Test: 2026).
+- Naive baselines: SymbolBaseRateBaseline and VolatilityOnlyBaseline.
+- Linear baseline: Imputed + Standardized LogisticRegression (C in {0.01, 0.1, 1.0}).
+- Lecture baselines: DecisionTreeClassifier, RandomForestClassifier.
 - Advanced models: Hyperparameter-tuned XGBClassifier (Optuna or RandomizedSearchCV)
   and PyTorch LSTM sequence classifier operating on per-symbol sliding windows.
-- Custom high-probability decision rule (pred_custom_rule) combining model probability,
-  Crypto Fear & Greed filter, volatility regime filter, and RSI confirmation.
-- Persists trained models, scalers, metadata, and test predictions to models/.
+- Refits final test-period tabular models on Train + Validation using fixed
+  hyperparameters and best validation iteration count.
+- Platt probability calibration on Validation and monthly signal-rate drift audit.
+- Standalone CLI execution via python -m src.train.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import joblib
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
+    brier_score_loss,
     f1_score,
     precision_score,
     recall_score,
     roc_auc_score,
 )
 from sklearn.model_selection import RandomizedSearchCV, TimeSeriesSplit
+from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 
 from src.config import (
+    DATA_DIR,
+    DB_PATH,
+    EMBARGO_BARS,
     MODELS_DIR,
+    REPORTS_DIR,
     TEST_START_ISO,
+    TIMEFRAME_MS,
     TRAIN_END_ISO,
     VAL_END_ISO,
     VAL_START_ISO,
+    configure_logging,
     ensure_directories,
 )
 from src.features import (
     DUMMIES,
     FEATURE_COLS,
     NUMERIC,
+    SYMBOL_DUMMIES,
     TARGET_COL,
     TO_PREDICT,
+    build_features_from_sqlite,
+    load_dataframe,
     save_dataframe,
 )
 
@@ -54,6 +72,13 @@ logger = logging.getLogger("aegis_alpha.train")
 
 RANDOM_STATE = 42
 LSTM_SEQ_LEN = 16  # 16 * 15m = 4 hours of sequential market context
+VOLATILITY_BASELINE_COLS = [
+    "vol_1h",
+    "vol_4h",
+    "vol_24h",
+    "atr_pct_14",
+    "bb_bandwidth",
+] + list(SYMBOL_DUMMIES)
 
 
 @dataclass
@@ -64,6 +89,29 @@ class ChronologicalSplit:
     val: pd.DataFrame
     test: pd.DataFrame
     split_mode: str
+    embargo_bars: int = EMBARGO_BARS
+
+
+class SymbolBaseRateBaseline:
+    """Naive baseline predicting each symbol's training positive target frequency."""
+
+    def __init__(self) -> None:
+        self.symbol_rates: dict[str, float] = {}
+        self.global_rate: float = 0.5
+
+    def fit(self, df: pd.DataFrame, target_col: str = TARGET_COL) -> "SymbolBaseRateBaseline":
+        self.global_rate = float(df[target_col].mean())
+        self.symbol_rates = {
+            str(sym): float(grp[target_col].mean())
+            for sym, grp in df.groupby("symbol")
+        }
+        return self
+
+    def predict_proba(self, df: pd.DataFrame) -> np.ndarray:
+        return np.array(
+            [self.symbol_rates.get(str(sym), self.global_rate) for sym in df["symbol"]],
+            dtype=float,
+        )
 
 
 def chronological_split(
@@ -72,21 +120,24 @@ def chronological_split(
     val_start_iso: str = VAL_START_ISO,
     val_end_iso: str = VAL_END_ISO,
     test_start_iso: str = TEST_START_ISO,
+    embargo_bars: int = EMBARGO_BARS,
+    timeframe_ms: int = TIMEFRAME_MS,
 ) -> ChronologicalSplit:
-    """Split labelled dataset chronologically into Train (2020-2024), Val (2025), and Test (2026).
+    """Split labelled dataset chronologically with an embargo before split boundaries.
 
-    Rows with missing targets (e.g., the newest 16 live bars) are filtered out
-    here so they are never used in training/evaluation, while remaining available
-    for live scoring.
+    Drops embargo_bars * timeframe_ms (default 16 bars = 4h) prior to the
+    Validation and Test boundaries so forward 4h labels in Train/Val never
+    overlap into the next split.
     """
     labelled = df.dropna(subset=TO_PREDICT).copy()
     labelled[TARGET_COL] = labelled[TARGET_COL].astype(int)
     ordered = labelled.sort_values(["timestamp", "symbol"]).reset_index(drop=True)
     dt = pd.to_datetime(ordered["datetime"], utc=True)
 
-    train_end = pd.Timestamp(train_end_iso)
+    embargo_delta = pd.Timedelta(milliseconds=embargo_bars * timeframe_ms)
+    train_end = pd.Timestamp(train_end_iso) - embargo_delta
     val_start = pd.Timestamp(val_start_iso)
-    val_end = pd.Timestamp(val_end_iso)
+    val_end = pd.Timestamp(val_end_iso) - embargo_delta
     test_start = pd.Timestamp(test_start_iso)
 
     train_df = ordered[dt <= train_end].copy()
@@ -95,25 +146,24 @@ def chronological_split(
 
     if len(train_df) > 0 and len(val_df) > 0 and len(test_df) > 0:
         logger.info(
-            "Applied canonical chronological split: train=%d (<=%s), val=%d (%s..%s), test=%d (>=%s).",
+            "Applied canonical chronological split (embargo=%d bars): train=%d, val=%d, test=%d.",
+            embargo_bars,
             len(train_df),
-            train_end_iso,
             len(val_df),
-            val_start_iso,
-            val_end_iso,
             len(test_df),
-            test_start_iso,
         )
         return ChronologicalSplit(
             train=train_df,
             val=val_df,
             test=test_df,
             split_mode="canonical_2020_2024_train_2025_val_2026_test",
+            embargo_bars=embargo_bars,
         )
 
     logger.warning(
         "Dataset span does not cover all canonical 2020-2026 windows; "
-        "applying chronological 70/15/15 timestamp fallback split."
+        "applying chronological 70/15/15 timestamp fallback split (embargo=%d bars).",
+        embargo_bars,
     )
     unique_ts = np.sort(ordered["timestamp"].unique())
     if len(unique_ts) < 10:
@@ -121,20 +171,35 @@ def chronological_split(
 
     idx_train = int(len(unique_ts) * 0.70)
     idx_val = int(len(unique_ts) * 0.85)
-    ts_train_end = unique_ts[max(idx_train - 1, 0)]
-    ts_val_end = unique_ts[max(idx_val - 1, idx_train)]
+    ts_train_cutoff = unique_ts[max(idx_train - 1, 0)]
+    ts_val_cutoff = unique_ts[max(idx_val - 1, idx_train)]
+    embargo_ms = embargo_bars * timeframe_ms
 
-    train_df = ordered[ordered["timestamp"] <= ts_train_end].copy()
-    val_df = ordered[
-        (ordered["timestamp"] > ts_train_end) & (ordered["timestamp"] <= ts_val_end)
-    ].copy()
-    test_df = ordered[ordered["timestamp"] > ts_val_end].copy()
+    # Drop embargo window only if sufficient bars remain
+    train_emb_cutoff = ts_train_cutoff - embargo_ms
+    val_emb_cutoff = ts_val_cutoff - embargo_ms
+    if (ordered["timestamp"] <= train_emb_cutoff).sum() >= 20:
+        train_df = ordered[ordered["timestamp"] <= train_emb_cutoff].copy()
+    else:
+        train_df = ordered[ordered["timestamp"] <= ts_train_cutoff].copy()
+
+    if ((ordered["timestamp"] > ts_train_cutoff) & (ordered["timestamp"] <= val_emb_cutoff)).sum() >= 10:
+        val_df = ordered[
+            (ordered["timestamp"] > ts_train_cutoff) & (ordered["timestamp"] <= val_emb_cutoff)
+        ].copy()
+    else:
+        val_df = ordered[
+            (ordered["timestamp"] > ts_train_cutoff) & (ordered["timestamp"] <= ts_val_cutoff)
+        ].copy()
+
+    test_df = ordered[ordered["timestamp"] > ts_val_cutoff].copy()
 
     return ChronologicalSplit(
         train=train_df,
         val=val_df,
         test=test_df,
         split_mode="fallback_chronological_70_15_15",
+        embargo_bars=embargo_bars,
     )
 
 
@@ -144,11 +209,15 @@ def evaluate_predictions(
     threshold: float = 0.50,
     high_prob_threshold: float = 0.65,
 ) -> dict[str, float]:
-    """Compute standard binary classification metrics plus high-confidence precision."""
+    """Compute binary classification metrics including base rate, lift, and Brier score."""
     y_t = np.asarray(y_true, dtype=int)
-    y_p = np.asarray(y_prob, dtype=float)
+    y_p = np.clip(np.asarray(y_prob, dtype=float), 0.0, 1.0)
     y_hat = (y_p >= threshold).astype(int)
     y_high = (y_p > high_prob_threshold).astype(int)
+
+    base_rate = float(y_t.mean()) if len(y_t) > 0 else 0.0
+    prec = float(precision_score(y_t, y_hat, zero_division=0))
+    prec_065 = float(precision_score(y_t, y_high, zero_division=0))
 
     try:
         auc = float(roc_auc_score(y_t, y_p)) if len(np.unique(y_t)) > 1 else 0.5
@@ -156,12 +225,16 @@ def evaluate_predictions(
         auc = 0.5
 
     return {
+        "base_rate": round(base_rate, 5),
         "roc_auc": round(auc, 5),
+        "brier_score": round(float(brier_score_loss(y_t, y_p)), 5) if len(y_t) > 0 else 0.0,
         "accuracy": round(float(accuracy_score(y_t, y_hat)), 5),
-        "precision": round(float(precision_score(y_t, y_hat, zero_division=0)), 5),
+        "precision": round(prec, 5),
+        "lift": round(prec / base_rate, 3) if base_rate > 0 else 0.0,
         "recall": round(float(recall_score(y_t, y_hat, zero_division=0)), 5),
         "f1": round(float(f1_score(y_t, y_hat, zero_division=0)), 5),
-        "precision_at_065": round(float(precision_score(y_t, y_high, zero_division=0)), 5),
+        "precision_at_065": round(prec_065, 5),
+        "lift_at_065": round(prec_065 / base_rate, 3) if base_rate > 0 else 0.0,
         "signals_at_065": int(y_high.sum()),
     }
 
@@ -170,23 +243,96 @@ def evaluate_binary_signal(
     y_true: np.ndarray | pd.Series,
     signal: np.ndarray | pd.Series,
 ) -> dict[str, float]:
-    """Evaluate a discrete 0/1 trading rule signal against ground truth."""
+    """Evaluate a discrete 0/1 trading rule signal against ground truth with lift."""
     y_t = np.asarray(y_true, dtype=int)
     sig = np.asarray(signal, dtype=int)
+    base_rate = float(y_t.mean()) if len(y_t) > 0 else 0.0
+    prec = float(precision_score(y_t, sig, zero_division=0))
     return {
         "signal_count": int(sig.sum()),
         "signal_rate": round(float(sig.mean()), 5),
-        "precision": round(float(precision_score(y_t, sig, zero_division=0)), 5),
+        "base_rate": round(base_rate, 5),
+        "precision": round(prec, 5),
+        "lift": round(prec / base_rate, 3) if base_rate > 0 else 0.0,
         "recall": round(float(recall_score(y_t, sig, zero_division=0)), 5),
         "f1": round(float(f1_score(y_t, sig, zero_division=0)), 5),
     }
+
+
+def train_volatility_only_baseline(
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+) -> Pipeline:
+    """Naive Baseline: LogisticRegression using only volatility features + symbol dummies."""
+    cols = [c for c in VOLATILITY_BASELINE_COLS if c in X_train.columns]
+    pipe = Pipeline(
+        [
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+            (
+                "clf",
+                LogisticRegression(
+                    C=0.1,
+                    max_iter=1000,
+                    class_weight="balanced",
+                    random_state=RANDOM_STATE,
+                ),
+            ),
+        ]
+    )
+    pipe.fit(X_train[cols], y_train)
+    return pipe
+
+
+def train_logistic_regression(
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    X_val: pd.DataFrame | None = None,
+    y_val: pd.Series | None = None,
+    c_grid: Sequence[float] = (0.01, 0.1, 1.0),
+) -> tuple[Pipeline, float]:
+    """Linear Baseline: SimpleImputer + StandardScaler + LogisticRegression."""
+    best_c = float(c_grid[0])
+    best_auc = -1.0
+    best_pipe: Pipeline | None = None
+
+    for c_val in c_grid:
+        pipe = Pipeline(
+            [
+                ("imputer", SimpleImputer(strategy="median")),
+                ("scaler", StandardScaler()),
+                (
+                    "clf",
+                    LogisticRegression(
+                        C=float(c_val),
+                        max_iter=1000,
+                        class_weight="balanced",
+                        random_state=RANDOM_STATE,
+                    ),
+                ),
+            ]
+        )
+        pipe.fit(X_train, y_train)
+        if X_val is not None and y_val is not None and len(np.unique(y_val)) > 1:
+            prob = pipe.predict_proba(X_val)[:, 1]
+            auc = float(roc_auc_score(y_val, prob))
+        else:
+            auc = 0.5
+        if auc > best_auc:
+            best_auc = auc
+            best_c = float(c_val)
+            best_pipe = pipe
+
+    assert best_pipe is not None
+    logger.info("Trained LogisticRegression linear baseline (best_C=%s, val_auc=%.5f).", best_c, best_auc)
+    return best_pipe, best_c
 
 
 def train_decision_tree(
     X_train: pd.DataFrame,
     y_train: pd.Series,
 ) -> DecisionTreeClassifier:
-    """Train Baseline Model 1: Depth-regularized DecisionTreeClassifier."""
+    """Train Lecture Baseline 1: Depth-regularized DecisionTreeClassifier."""
     model = DecisionTreeClassifier(
         max_depth=10,
         min_samples_leaf=50,
@@ -203,7 +349,7 @@ def train_random_forest(
     y_train: pd.Series,
     n_estimators: int = 150,
 ) -> RandomForestClassifier:
-    """Train Baseline Model 2: Bagged RandomForestClassifier."""
+    """Train Lecture Baseline 2: Bagged RandomForestClassifier."""
     model = RandomForestClassifier(
         n_estimators=n_estimators,
         max_depth=12,
@@ -224,12 +370,11 @@ def train_tuned_xgboost(
     X_val: pd.DataFrame,
     y_val: pd.Series,
     tuning_method: str = "optuna",
-    n_trials: int = 15,
-) -> tuple[Any, dict[str, Any]]:
+    n_trials: int = 12,
+) -> tuple[Any, dict[str, Any], int]:
     """Train Advanced Model 1: Hyperparameter-tuned XGBClassifier.
 
-    Supports Optuna Bayesian search (evaluating directly on the chronological
-    validation set) or RandomizedSearchCV with TimeSeriesSplit.
+    Returns (model, best_params, best_iteration).
     """
     from xgboost import XGBClassifier
 
@@ -289,7 +434,7 @@ def train_tuned_xgboost(
                 verbose=False,
             )
             val_prob = clf.predict_proba(X_val)[:, 1]
-            return float(roc_auc_score(y_val, val_prob))
+            return float(roc_auc_score(y_val, val_prob)) if len(np.unique(y_val)) > 1 else 0.5
 
         study = optuna.create_study(
             direction="maximize",
@@ -341,7 +486,7 @@ def train_tuned_xgboost(
             best_params,
         )
 
-    final_model = XGBClassifier(
+    val_model = XGBClassifier(
         **best_params,
         scale_pos_weight=scale_pos_weight,
         objective="binary:logistic",
@@ -351,13 +496,113 @@ def train_tuned_xgboost(
         random_state=RANDOM_STATE,
         early_stopping_rounds=30,
     )
-    final_model.fit(
+    val_model.fit(
         X_train,
         y_train,
         eval_set=[(X_val, y_val)],
         verbose=False,
     )
-    return final_model, best_params
+    best_iter = getattr(val_model, "best_iteration", None)
+    effective_trees = int(best_iter + 1) if best_iter is not None else int(best_params["n_estimators"])
+    effective_trees = max(effective_trees, 25)
+    return val_model, best_params, effective_trees
+
+
+def refit_xgboost_full(
+    X_train_val: pd.DataFrame,
+    y_train_val: pd.Series,
+    best_params: dict[str, Any],
+    n_estimators: int,
+) -> Any:
+    """Refit XGBoost on Train + Validation using fixed params and iteration count."""
+    from xgboost import XGBClassifier
+
+    pos_count = max(int((y_train_val == 1).sum()), 1)
+    neg_count = max(int((y_train_val == 0).sum()), 1)
+    scale_pos_weight = float(neg_count / pos_count)
+
+    params = dict(best_params)
+    params["n_estimators"] = int(n_estimators)
+
+    model = XGBClassifier(
+        **params,
+        scale_pos_weight=scale_pos_weight,
+        objective="binary:logistic",
+        eval_metric="auc",
+        tree_method="hist",
+        n_jobs=-1,
+        random_state=RANDOM_STATE,
+    )
+    model.fit(X_train_val, y_train_val, verbose=False)
+    logger.info("Refitted XGBoost on Train+Val (%d rows, n_estimators=%d).", len(X_train_val), n_estimators)
+    return model
+
+
+def fit_platt_calibrator(
+    raw_probs: np.ndarray | pd.Series,
+    y_true: np.ndarray | pd.Series,
+) -> LogisticRegression:
+    """Fit a 1D Platt scaling calibrator on validation predictions."""
+    x = np.clip(np.asarray(raw_probs, dtype=float), 1e-6, 1.0 - 1e-6)
+    logits = np.log(x / (1.0 - x)).reshape(-1, 1)
+    cal = LogisticRegression(C=1.0, max_iter=500, random_state=RANDOM_STATE)
+    cal.fit(logits, np.asarray(y_true, dtype=int))
+    return cal
+
+
+def apply_platt_calibrator(
+    calibrator: LogisticRegression,
+    raw_probs: np.ndarray | pd.Series,
+) -> np.ndarray:
+    """Transform raw model scores into calibrated probabilities."""
+    x = np.clip(np.asarray(raw_probs, dtype=float), 1e-6, 1.0 - 1e-6)
+    logits = np.log(x / (1.0 - x)).reshape(-1, 1)
+    return calibrator.predict_proba(logits)[:, 1]
+
+
+def check_threshold_drift(
+    val_df: pd.DataFrame,
+    test_df: pd.DataFrame,
+    signal_col: str = "pred_custom_rule",
+) -> dict[str, Any]:
+    """Audit monthly signal-rate drift between validation and test splits."""
+    def _monthly_rates(df_in: pd.DataFrame) -> list[dict[str, Any]]:
+        if df_in.empty:
+            return []
+        work = df_in[["datetime_utc", signal_col]].copy()
+        work["year_month"] = pd.to_datetime(work["datetime_utc"], utc=True).dt.strftime("%Y-%m")
+        rows: list[dict[str, Any]] = []
+        for ym, grp in work.groupby("year_month", sort=True):
+            rows.append(
+                {
+                    "year_month": str(ym),
+                    "rows": int(len(grp)),
+                    "signals": int(grp[signal_col].sum()),
+                    "signal_rate": round(float(grp[signal_col].mean()), 5),
+                }
+            )
+        return rows
+
+    val_months = _monthly_rates(val_df)
+    test_months = _monthly_rates(test_df)
+    val_rates = [m["signal_rate"] for m in val_months]
+    min_val_rate = min(val_rates) if val_rates else 0.0
+    max_val_rate = max(val_rates) if val_rates else 1.0
+
+    flagged_months: list[dict[str, Any]] = []
+    for m in test_months:
+        rate = m["signal_rate"]
+        if (min_val_rate > 0 and rate < 0.5 * min_val_rate) or (
+            max_val_rate > 0 and rate > 2.0 * max_val_rate
+        ):
+            flagged_months.append(m)
+
+    return {
+        "val_monthly_signal_rates": val_months,
+        "test_monthly_signal_rates": test_months,
+        "val_rate_range": [min_val_rate, max_val_rate],
+        "flagged_drift_months": flagged_months,
+    }
 
 
 def _build_lstm_class() -> Any:
@@ -412,10 +657,7 @@ def _prepare_symbol_sequences(
     seq_len: int = LSTM_SEQ_LEN,
     include_target: bool = True,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
-    """Build sliding windows strictly inside each symbol without cross-asset bleed.
-
-    Returns (X_seq, y_seq, original_row_positions).
-    """
+    """Build sliding windows strictly inside each symbol without cross-asset bleed."""
     scaled_all = scaler.transform(df[feature_cols].to_numpy(dtype=np.float32))
     scaled_all = np.clip(scaled_all, -10.0, 10.0)
 
@@ -426,7 +668,11 @@ def _prepare_symbol_sequences(
     positions = np.arange(len(df))
     symbols = df["symbol"].to_numpy()
     timestamps = df["timestamp"].to_numpy()
-    targets = df[TARGET_COL].to_numpy(dtype=np.float32) if include_target and TARGET_COL in df.columns else None
+    targets = (
+        df[TARGET_COL].to_numpy(dtype=np.float32)
+        if include_target and TARGET_COL in df.columns
+        else None
+    )
 
     for sym in np.unique(symbols):
         mask = np.where(symbols == sym)[0]
@@ -435,11 +681,9 @@ def _prepare_symbol_sequences(
             continue
 
         sym_x = scaled_all[order]
-        # Vectorized sliding window view: shape (n_windows, seq_len, n_features)
         windows = np.lib.stride_tricks.sliding_window_view(
             sym_x, window_shape=seq_len, axis=0
         )
-        # sliding_window_view places window axis at the end: (N, F, T) -> transpose to (N, T, F)
         windows = np.transpose(windows, (0, 2, 1))
         end_positions = positions[order[seq_len - 1 :]]
 
@@ -520,7 +764,6 @@ def train_pytorch_lstm(
     np.random.seed(RANDOM_STATE)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    # Fit scaler strictly on training split to prevent data leakage
     scaler = StandardScaler()
     scaler.fit(train_df[feature_cols].to_numpy(dtype=np.float32))
 
@@ -534,7 +777,6 @@ def train_pytorch_lstm(
     if len(X_train_seq) == 0 or len(X_val_seq) == 0:
         raise ValueError("Insufficient sequence windows to train PyTorch LSTM.")
 
-    # Optional recency cap on huge >800k-row training splits to keep CPU training tractable
     if len(X_train_seq) > max_train_windows:
         logger.info(
             "Subsampling most recent %d LSTM training windows out of %d for training speed.",
@@ -593,9 +835,11 @@ def train_pytorch_lstm(
             feature_cols=feature_cols,
             seq_len=seq_len,
         )
-        val_auc = float(roc_auc_score(val_df[TARGET_COL].to_numpy(), val_probs)) if len(
-            np.unique(val_df[TARGET_COL])
-        ) > 1 else 0.5
+        val_auc = (
+            float(roc_auc_score(val_df[TARGET_COL].to_numpy(), val_probs))
+            if len(np.unique(val_df[TARGET_COL])) > 1
+            else 0.5
+        )
         avg_loss = running_loss / max(n_batches, 1)
         scheduler.step(val_auc)
         history.append({"epoch": epoch, "train_loss": round(avg_loss, 5), "val_auc": round(val_auc, 5)})
@@ -638,14 +882,7 @@ def apply_custom_decision_rules(
     max_fear_greed: float = 45.0,
     max_rsi: float = 70.0,
 ) -> pd.DataFrame:
-    """Attach baseline and custom high-probability trading decision rules.
-
-    Custom rule (pred_custom_rule):
-    - Model probability > 0.65
-    - Crypto Fear & Greed Index < 45 (contrarian Fear / Extreme Fear zone)
-    - Volatility regime is not 'extreme'
-    - RSI-14 < 70 (avoid overbought chase entries)
-    """
+    """Attach baseline and custom high-probability trading decision rules."""
     out = df.copy()
     base_col = baseline_prob_col if baseline_prob_col in out.columns else prob_col
     out["pred_baseline"] = (out[base_col] >= baseline_threshold).astype(int)
@@ -663,13 +900,7 @@ def save_lstm_checkpoint(model: Any, lstm_config: dict[str, Any], path: Path) ->
     """Save PyTorch LSTM weights and architecture config."""
     import torch
 
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "config": lstm_config,
-        },
-        path,
-    )
+    torch.save({"state_dict": model.state_dict(), "config": lstm_config}, path)
 
 
 def load_lstm_checkpoint(path: Path) -> tuple[Any, dict[str, Any]]:
@@ -698,8 +929,9 @@ def train_all_models(
     train_lstm: bool = True,
     lstm_epochs: int = 6,
     rf_estimators: int = 150,
+    refit_train_val: bool = True,
 ) -> dict[str, Any]:
-    """Train all 4 models, evaluate on Validation and Test, apply rules, and save artifacts."""
+    """Train baselines + advanced models, calibrate on validation, refit on train+val, and save."""
     ensure_directories()
     out_dir = Path(models_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -709,20 +941,30 @@ def train_all_models(
     X_val, y_val = split.val[FEATURE_COLS], split.val[TARGET_COL]
     X_test, y_test = split.test[FEATURE_COLS], split.test[TARGET_COL]
 
-    # 1. Lecture Baseline 1: DecisionTreeClassifier
+    # 1. Naive Baselines
+    base_rate_model = SymbolBaseRateBaseline().fit(split.train)
+    br_val_prob = base_rate_model.predict_proba(split.val)
+    br_test_prob = base_rate_model.predict_proba(split.test)
+
+    vol_cols = [c for c in VOLATILITY_BASELINE_COLS if c in X_train.columns]
+    vol_model = train_volatility_only_baseline(X_train, y_train)
+    vol_val_prob = vol_model.predict_proba(X_val[vol_cols])[:, 1]
+    vol_test_prob = vol_model.predict_proba(X_test[vol_cols])[:, 1]
+
+    # 2. Linear Baseline: LogisticRegression
+    lr_model, lr_best_c = train_logistic_regression(X_train, y_train, X_val, y_val)
+    lr_val_prob = lr_model.predict_proba(X_val)[:, 1]
+    lr_test_prob = lr_model.predict_proba(X_test)[:, 1]
+
+    # 3. Lecture Baselines: DecisionTree & RandomForest
     dt_model = train_decision_tree(X_train, y_train)
     dt_val_prob = dt_model.predict_proba(X_val)[:, 1]
-    dt_test_prob = dt_model.predict_proba(X_test)[:, 1]
-    joblib.dump(dt_model, out_dir / "decision_tree.joblib")
 
-    # 2. Lecture Baseline 2: RandomForestClassifier
     rf_model = train_random_forest(X_train, y_train, n_estimators=rf_estimators)
     rf_val_prob = rf_model.predict_proba(X_val)[:, 1]
-    rf_test_prob = rf_model.predict_proba(X_test)[:, 1]
-    joblib.dump(rf_model, out_dir / "random_forest.joblib")
 
-    # 3. Advanced Model 1: Tuned XGBClassifier
-    xgb_model, xgb_best_params = train_tuned_xgboost(
+    # 4. Advanced Model 1: Tuned XGBClassifier
+    xgb_val_model, xgb_best_params, xgb_best_trees = train_tuned_xgboost(
         X_train=X_train,
         y_train=y_train,
         X_val=X_val,
@@ -730,11 +972,9 @@ def train_all_models(
         tuning_method=tuning_method,
         n_trials=tuning_trials,
     )
-    xgb_val_prob = xgb_model.predict_proba(X_val)[:, 1]
-    xgb_test_prob = xgb_model.predict_proba(X_test)[:, 1]
-    joblib.dump(xgb_model, out_dir / "xgboost_tuned.joblib")
+    xgb_val_prob = xgb_val_model.predict_proba(X_val)[:, 1]
 
-    # 4. Advanced Model 2: PyTorch LSTM Sequence Classifier
+    # 5. Advanced Model 2: Optional PyTorch LSTM
     lstm_trained = False
     lstm_cfg: dict[str, Any] = {}
     lstm_val_prob: np.ndarray | None = None
@@ -769,14 +1009,42 @@ def train_all_models(
         except Exception as exc:
             logger.warning("PyTorch LSTM training skipped/failed (%s); using XGBoost ensemble.", exc)
 
-    # Assemble Validation and Test prediction DataFrames
+    # 6. Refit final tabular models on Train + Validation for Test evaluation & production
+    if refit_train_val:
+        train_val_df = pd.concat([split.train, split.val], axis=0, ignore_index=True)
+        X_tv, y_tv = train_val_df[FEATURE_COLS], train_val_df[TARGET_COL]
+
+        dt_final = train_decision_tree(X_tv, y_tv)
+        rf_final = train_random_forest(X_tv, y_tv, n_estimators=rf_estimators)
+        lr_final, _ = train_logistic_regression(X_tv, y_tv, c_grid=(lr_best_c,))
+        xgb_final = refit_xgboost_full(
+            X_tv, y_tv, best_params=xgb_best_params, n_estimators=xgb_best_trees
+        )
+    else:
+        dt_final = dt_model
+        rf_final = rf_model
+        lr_final = lr_model
+        xgb_final = xgb_val_model
+
+    dt_test_prob = dt_final.predict_proba(X_test)[:, 1]
+    rf_test_prob = rf_final.predict_proba(X_test)[:, 1]
+    lr_test_prob = lr_final.predict_proba(X_test)[:, 1]
+    xgb_test_prob = xgb_final.predict_proba(X_test)[:, 1]
+
+    joblib.dump(lr_final, out_dir / "logistic_regression.joblib")
+    joblib.dump(dt_final, out_dir / "decision_tree.joblib")
+    joblib.dump(rf_final, out_dir / "random_forest.joblib")
+    joblib.dump(xgb_final, out_dir / "xgboost_tuned.joblib")
+
     val_preds = split.val.copy()
     test_preds = split.test.copy()
 
+    val_preds["pred_prob_lr"] = lr_val_prob
     val_preds["pred_prob_dt"] = dt_val_prob
     val_preds["pred_prob_rf"] = rf_val_prob
     val_preds["pred_prob_xgb"] = xgb_val_prob
 
+    test_preds["pred_prob_lr"] = lr_test_prob
     test_preds["pred_prob_dt"] = dt_test_prob
     test_preds["pred_prob_rf"] = rf_test_prob
     test_preds["pred_prob_xgb"] = xgb_test_prob
@@ -792,33 +1060,67 @@ def train_all_models(
         val_preds["pred_prob_ensemble"] = xgb_val_prob
         test_preds["pred_prob_ensemble"] = xgb_test_prob
 
+    # Fit Platt calibrator strictly on Validation predictions
+    if len(np.unique(y_val)) > 1:
+        calibrator = fit_platt_calibrator(val_preds["pred_prob_ensemble"], y_val)
+        val_preds["pred_prob_calibrated"] = apply_platt_calibrator(
+            calibrator, val_preds["pred_prob_ensemble"]
+        )
+        test_preds["pred_prob_calibrated"] = apply_platt_calibrator(
+            calibrator, test_preds["pred_prob_ensemble"]
+        )
+        joblib.dump(calibrator, out_dir / "platt_calibrator.joblib")
+    else:
+        val_preds["pred_prob_calibrated"] = val_preds["pred_prob_ensemble"]
+        test_preds["pred_prob_calibrated"] = test_preds["pred_prob_ensemble"]
+
     val_preds = apply_custom_decision_rules(val_preds)
     test_preds = apply_custom_decision_rules(test_preds)
 
+    # Validation quantile cutoff matching top signal frequency (for drift monitoring)
+    val_top_rate = max(float(val_preds["pred_custom_rule"].mean()), 1e-4)
+    val_quantile_cutoff = float(val_preds["pred_prob_ensemble"].quantile(1.0 - val_top_rate))
+    drift_report = check_threshold_drift(val_preds, test_preds, signal_col="pred_custom_rule")
+
     metrics: dict[str, Any] = {
         "split_mode": split.split_mode,
+        "embargo_bars": split.embargo_bars,
+        "refit_train_val": refit_train_val,
+        "tuning_trials_attempted": tuning_trials,
         "row_counts": {
             "train": int(len(split.train)),
             "val": int(len(split.val)),
             "test": int(len(split.test)),
         },
         "validation": {
+            "symbol_base_rate": evaluate_predictions(y_val, br_val_prob),
+            "volatility_only": evaluate_predictions(y_val, vol_val_prob),
+            "logistic_regression": evaluate_predictions(y_val, lr_val_prob),
             "decision_tree": evaluate_predictions(y_val, dt_val_prob),
             "random_forest": evaluate_predictions(y_val, rf_val_prob),
             "xgboost_tuned": evaluate_predictions(y_val, xgb_val_prob),
             "ensemble": evaluate_predictions(y_val, val_preds["pred_prob_ensemble"]),
+            "ensemble_calibrated": evaluate_predictions(y_val, val_preds["pred_prob_calibrated"]),
             "rule_baseline": evaluate_binary_signal(y_val, val_preds["pred_baseline"]),
             "rule_custom": evaluate_binary_signal(y_val, val_preds["pred_custom_rule"]),
         },
         "test": {
+            "symbol_base_rate": evaluate_predictions(y_test, br_test_prob),
+            "volatility_only": evaluate_predictions(y_test, vol_test_prob),
+            "logistic_regression": evaluate_predictions(y_test, lr_test_prob),
             "decision_tree": evaluate_predictions(y_test, dt_test_prob),
             "random_forest": evaluate_predictions(y_test, rf_test_prob),
             "xgboost_tuned": evaluate_predictions(y_test, xgb_test_prob),
             "ensemble": evaluate_predictions(y_test, test_preds["pred_prob_ensemble"]),
+            "ensemble_calibrated": evaluate_predictions(y_test, test_preds["pred_prob_calibrated"]),
             "rule_baseline": evaluate_binary_signal(y_test, test_preds["pred_baseline"]),
             "rule_custom": evaluate_binary_signal(y_test, test_preds["pred_custom_rule"]),
         },
+        "logistic_best_c": lr_best_c,
         "xgboost_best_params": xgb_best_params,
+        "xgboost_best_trees": xgb_best_trees,
+        "val_quantile_cutoff": round(val_quantile_cutoff, 5),
+        "threshold_drift": drift_report,
         "lstm_trained": lstm_trained,
         "lstm_config": lstm_cfg,
         "feature_counts": {
@@ -833,10 +1135,12 @@ def train_all_models(
         metrics["validation"]["lstm"] = evaluate_predictions(y_val, lstm_val_prob)
         metrics["test"]["lstm"] = evaluate_predictions(y_test, lstm_test_prob)
 
-    metadata_path = out_dir / "model_metadata.json"
-    metadata_path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    for report_dir in (out_dir, REPORTS_DIR):
+        report_dir.mkdir(parents=True, exist_ok=True)
+        (report_dir / "model_metadata.json").write_text(
+            json.dumps(metrics, indent=2), encoding="utf-8"
+        )
 
-    # Persist test predictions for downstream simulation and notebooks
     keep_cols = [
         c
         for c in [
@@ -857,26 +1161,35 @@ def train_all_models(
             "fg_value",
             "sentiment_regime",
             "volatility_regime",
+            "next_open",
             "future_return_15m",
             "future_return_4h",
             TARGET_COL,
+            "pred_prob_lr",
             "pred_prob_dt",
             "pred_prob_rf",
             "pred_prob_xgb",
             "pred_prob_lstm",
             "pred_prob_ensemble",
+            "pred_prob_calibrated",
             "pred_baseline",
             "pred_custom_rule",
         ]
-        if c in test_preds.columns
+        if c in val_preds.columns
     ]
+    val_preds_path = save_dataframe(val_preds[keep_cols], out_dir / "predictions_val.parquet")
     preds_path = save_dataframe(test_preds[keep_cols], out_dir / "predictions_test.parquet")
-    logger.info("Saved model metadata to %s and test predictions to %s.", metadata_path, preds_path)
+    logger.info(
+        "Saved model metadata and predictions (val=%s, test=%s).",
+        val_preds_path,
+        preds_path,
+    )
 
     return {
         "metrics": metrics,
         "val_predictions": val_preds,
         "test_predictions": test_preds,
+        "val_predictions_path": str(val_preds_path),
         "predictions_path": str(preds_path),
     }
 
@@ -899,15 +1212,14 @@ def predict_with_saved_models(
     xgb_model = joblib.load(xgb_path)
     out["pred_prob_xgb"] = xgb_model.predict_proba(X)[:, 1]
 
-    dt_path = out_dir / "decision_tree.joblib"
-    if dt_path.exists():
-        dt_model = joblib.load(dt_path)
-        out["pred_prob_dt"] = dt_model.predict_proba(X)[:, 1]
-
-    rf_path = out_dir / "random_forest.joblib"
-    if rf_path.exists():
-        rf_model = joblib.load(rf_path)
-        out["pred_prob_rf"] = rf_model.predict_proba(X)[:, 1]
+    for name, col in [
+        ("logistic_regression.joblib", "pred_prob_lr"),
+        ("decision_tree.joblib", "pred_prob_dt"),
+        ("random_forest.joblib", "pred_prob_rf"),
+    ]:
+        p = out_dir / name
+        if p.exists():
+            out[col] = joblib.load(p).predict_proba(X)[:, 1]
 
     lstm_pt = out_dir / "lstm_classifier.pt"
     lstm_scaler_path = out_dir / "lstm_scaler.joblib"
@@ -929,5 +1241,48 @@ def predict_with_saved_models(
     else:
         out["pred_prob_ensemble"] = out["pred_prob_xgb"]
 
+    cal_path = out_dir / "platt_calibrator.joblib"
+    if cal_path.exists():
+        calibrator = joblib.load(cal_path)
+        out["pred_prob_calibrated"] = apply_platt_calibrator(calibrator, out["pred_prob_ensemble"])
+    else:
+        out["pred_prob_calibrated"] = out["pred_prob_ensemble"]
+
     out = apply_custom_decision_rules(out)
     return out
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Standalone CLI for Phase 3 multi-model training."""
+    configure_logging()
+    parser = argparse.ArgumentParser(description="Train Aegis Alpha models.")
+    parser.add_argument("--db-path", type=Path, default=DB_PATH)
+    parser.add_argument("--input-parquet", type=Path, default=None)
+    parser.add_argument("--models-dir", type=Path, default=MODELS_DIR)
+    parser.add_argument("--tuning-method", choices=["optuna", "random_search"], default="optuna")
+    parser.add_argument("--tuning-trials", type=int, default=12)
+    parser.add_argument("--skip-lstm", action="store_true")
+    parser.add_argument("--lstm-epochs", type=int, default=6)
+    args = parser.parse_args(argv)
+
+    if args.input_parquet and Path(args.input_parquet).exists():
+        df = load_dataframe(args.input_parquet)
+    elif (DATA_DIR / "offline_snapshot.parquet").exists() and not Path(args.db_path).exists():
+        df = load_dataframe(DATA_DIR / "offline_snapshot.parquet")
+    else:
+        df = build_features_from_sqlite(db_path=args.db_path, drop_na_target=False)
+
+    res = train_all_models(
+        df=df,
+        models_dir=args.models_dir,
+        tuning_method=args.tuning_method,
+        tuning_trials=args.tuning_trials,
+        train_lstm=not args.skip_lstm,
+        lstm_epochs=args.lstm_epochs,
+    )
+    print(json.dumps(res["metrics"]["validation"], indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
