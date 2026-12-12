@@ -8,7 +8,6 @@ gdown==5.2.0
 
 # Data Engineering and Technical Analysis
 numpy==2.5.3
-pandas==3.0.6
 pyarrow==26.0.0
 scipy==1.18.1
 pandas-ta==0.3.14b0
