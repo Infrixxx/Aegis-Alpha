@@ -1,0 +1,49 @@
+name: Aegis Alpha CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  test-and-lint:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install core dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Syntax and ASCII-only / zero-emoji verification
+        run: |
+          python -m py_compile main.py src/*.py tests/*.py
+          python -c '
+          from pathlib import Path
+          skip = {".git", "__pycache__", ".pytest_cache", "data"}
+          bad = []
+          for p in Path(".").rglob("*"):
+              if p.is_file() and not (set(p.parts) & skip) and p.suffix not in {".pyc", ".pdf"}:
+                  text = p.read_text(encoding="utf-8", errors="strict")
+                  non_ascii = [c for c in text if ord(c) > 127]
+                  if non_ascii:
+                      bad.append((str(p), len(non_ascii)))
+          assert not bad, f"Non-ASCII characters found: {bad}"
+          print("ASCII-only check passed.")
+          '
+
+      - name: Run pytest suite
+        run: pytest -v
+
+      - name: Run offline preflight check
+        run: python -m src.check_sources --skip-network

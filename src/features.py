@@ -247,7 +247,12 @@ def _compute_rsi_14(close: pd.Series) -> pd.Series:
     avg_gain = gain.ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
     avg_loss = loss.ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
     rs = avg_gain / avg_loss.replace(0.0, np.nan)
-    return 100.0 - (100.0 / (1.0 + rs))
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+    # Handle zero-loss windows cleanly after warmup (pure up -> 100, flat -> 50)
+    zero_loss_mask = (avg_loss == 0.0) & avg_gain.notna()
+    rsi = rsi.where(~(zero_loss_mask & (avg_gain > 0.0)), 100.0)
+    rsi = rsi.where(~(zero_loss_mask & (avg_gain == 0.0)), 50.0)
+    return rsi
 
 
 def _compute_macd(close: pd.Series) -> tuple[pd.Series, pd.Series, pd.Series]:
@@ -456,28 +461,28 @@ def _add_transformation_dummies(df: pd.DataFrame) -> pd.DataFrame:
 
     # Set 1: hour_of_day dummies (24)
     hour_dummies = pd.get_dummies(out["hour_of_day"], prefix="hour", dtype=np.int8)
-    hour_dummies = hour_dummies.reindex(columns=HOUR_DUMMIES, fill_value=0)
+    hour_dummies = hour_dummies.reindex(columns=HOUR_DUMMIES, fill_value=0).astype(np.int8)
 
     # Set 2: day_of_week dummies (7)
     dow_dummies = pd.get_dummies(out["day_of_week"], prefix="dow", dtype=np.int8)
-    dow_dummies = dow_dummies.reindex(columns=DOW_DUMMIES, fill_value=0)
+    dow_dummies = dow_dummies.reindex(columns=DOW_DUMMIES, fill_value=0).astype(np.int8)
 
     # Set 3: month dummies (12)
     month_dummies = pd.get_dummies(out["month"], prefix="month", dtype=np.int8)
-    month_dummies = month_dummies.reindex(columns=MONTH_DUMMIES, fill_value=0)
+    month_dummies = month_dummies.reindex(columns=MONTH_DUMMIES, fill_value=0).astype(np.int8)
 
     # Set 4: volatility_regime_bins dummies (4)
     vol_dummies = pd.get_dummies(out["volatility_regime"], prefix="vol_regime", dtype=np.int8)
-    vol_dummies = vol_dummies.reindex(columns=VOL_REGIME_DUMMIES, fill_value=0)
+    vol_dummies = vol_dummies.reindex(columns=VOL_REGIME_DUMMIES, fill_value=0).astype(np.int8)
 
     # Set 5: sentiment_regime_dummies (5)
     sent_dummies = pd.get_dummies(out["sentiment_regime"], prefix="sent_regime", dtype=np.int8)
-    sent_dummies = sent_dummies.reindex(columns=SENTIMENT_REGIME_DUMMIES, fill_value=0)
+    sent_dummies = sent_dummies.reindex(columns=SENTIMENT_REGIME_DUMMIES, fill_value=0).astype(np.int8)
 
     # Set 6: symbol dummies (5)
     sym_slugs = out["symbol"].map(_symbol_to_slug)
     sym_dummies = pd.get_dummies(sym_slugs, prefix="sym", dtype=np.int8)
-    sym_dummies = sym_dummies.reindex(columns=SYMBOL_DUMMIES, fill_value=0)
+    sym_dummies = sym_dummies.reindex(columns=SYMBOL_DUMMIES, fill_value=0).astype(np.int8)
 
     out = pd.concat(
         [out, hour_dummies, dow_dummies, month_dummies, vol_dummies, sent_dummies, sym_dummies],
