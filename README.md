@@ -9,6 +9,7 @@
 ## 1. Status and Verification Summary
 
 - **Automated Test Suite:** `19/19` `pytest` checks pass locally (`tests/`), covering future-leakage invariance (`test_features_ignore_the_future`), next-bar-open entry and Stop-Loss-before-Take-Profit tie-breaking, max-3 slot enforcement, stateful broker duplicate-buy prevention and horizon exits, live-trading dual guard, Telegram token redaction, closed-candle cutoff, and SQLite WAL incremental loading.
+- **Results Snapshot:** Validation and test outcomes are summarized in Section 2 and committed under `reports/`.
 - **Data Scope Note:** Raw historical OHLCV data (`data/market_data.db`, >1M 15-minute bars across 5 pairs from `2020-01-01`) is gitignored due to size. Run `python main.py --mode online --train --export-offline-snapshot` locally (or supply an offline snapshot via `--offline-url`) to populate `reports/model_metadata.json` and `reports/simulation_report_validation.json` / `reports/simulation_report_test.json` with full multi-year metrics.
 
 ### Summary Comparison Structure (Validation vs. Frozen Test)
@@ -26,7 +27,42 @@ Every full evaluation writes the following comparison into `reports/simulation_r
 
 ---
 
-## 2. Problem Description and Target Definition
+## 2. Results
+
+Chronological split: train 2020-2024, validation 2025, test 2026 (data through 2026-12-12). Entry at the next bar open, 0.10% fee per side, 2 bps slippage per side. The 2026 test period was run once, with the rules frozen beforehand.
+
+### Strategy vs benchmarks
+
+| Period | `pred_custom_rule` strategy | BTC buy-and-hold | 5-coin basket |
+| :--- | :--- | :--- | :--- |
+| Validation 2025 | 0 trades, 0.0% | -6.54% (max DD -35.76%) | -17.95% (max DD -47.59%) |
+| Test 2026 | 0 trades, 0.0% | -45.69% (max DD -57.69%, Sharpe -1.08) | -52.16% (max DD -62.75%, Sharpe -1.18) |
+
+The four-gate rule (`prob > 0.65`) never fired in either period, so the strategy stayed in cash. That is not skill: 2026 was a strong bear market and staying out of the market only looks good against buy-and-hold. The looser baseline rule (`prob >= 0.55`, vectorized screen, capacity-unconstrained) fired 0 times on validation and 2,145 times on test, with a 53.01% win rate, +$10.47 gross and -$504.33 net on $100 trades (profit factor 0.82). Gross edge was about zero and costs explain the whole loss. The change from 0 to 2,145 signals between periods is threshold drift (see Limits).
+
+### Model quality (ROC-AUC)
+
+| Model | Validation | Test |
+| :--- | :--- | :--- |
+| Symbol base rate | 0.558 | 0.543 |
+| Volatility only | 0.609 | 0.605 |
+| Logistic regression | 0.602 | 0.608 |
+| Decision tree | 0.590 | 0.578 |
+| Random forest | 0.613 | 0.612 |
+| Tuned XGBoost | 0.614 | 0.614 |
+
+### Finding: the models predict volatility, not direction
+
+- A volatility-only logistic model scores almost the same AUC as the tuned XGBoost (0.605 vs 0.614 on test), so the 40 technical features add little beyond volatility.
+- Across score deciles the chance of a +0.5% move rises from about 12-14% to 39-44%, but the average 4-hour return stays within about +/-0.1% of zero in every decile, far below the 0.20% round-trip fee. Mean realized volatility rises with the score, and so does the share of -0.5% or worse moves (validation top decile: 44% up, 36% down).
+- Alternative targets were checked on validation only (`python -m scripts.target_check`): next 4-hour direction (AUC 0.524, top-minus-bottom decile return -0.04%) and excess return over the 5-coin average (AUC 0.521, spread +0.07% per 4 hours, gross). Neither is tradable after costs.
+- Conclusion: no tradable edge was found in these features at a 15-minute resolution and 4-hour horizon. This does not prove that none exists; only a limited set of models, targets and thresholds was tested.
+
+Raw numbers are in `reports/model_metadata.json`, `reports/simulation_report_validation.json` and `reports/simulation_report_test.json`.
+
+---
+
+## 3. Problem Description and Target Definition
 
 Cryptocurrency spot markets trade 24/7 with pronounced volatility clustering and non-trivial exchange fees (`0.10%` per side on Binance, or `0.20%` round-trip plus slippage).
 
@@ -36,7 +72,7 @@ Cryptocurrency spot markets trade 24/7 with pronounced volatility clustering and
 
 ---
 
-## 3. System Architecture
+## 4. System Architecture
 
 ```text
 +-------------------------------------------------------------------------+
@@ -84,7 +120,7 @@ Cryptocurrency spot markets trade 24/7 with pronounced volatility clustering and
 
 ---
 
-## 4. Data Sources, Feature Summary, and EDA
+## 5. Data Sources, Feature Summary, and EDA
 
 - **Market Data:** `ccxt.binance({'enableRateLimit': True})` fetching `15m` candles (`>1,050,000` rows across 5 pairs from 2020-01-01). Resumes via `SELECT MAX(timestamp) FROM ohlcv WHERE symbol = ?` and stores rows in SQLite with `PRAGMA journal_mode=WAL;`.
 - **Alternative Data:** Historical daily Crypto Fear & Greed Index from `https://api.alternative.me/fng/?limit=0&format=json` (with BeautifulSoup/Playwright fallbacks).
@@ -96,7 +132,7 @@ Cryptocurrency spot markets trade 24/7 with pronounced volatility clustering and
 
 ---
 
-## 5. Modeling, Calibration, and Test Discipline
+## 6. Modeling, Calibration, and Test Discipline
 
 Full protocol details are frozen in [reports/test_protocol.md](reports/test_protocol.md).
 
@@ -111,7 +147,7 @@ Full protocol details are frozen in [reports/test_protocol.md](reports/test_prot
 
 ---
 
-## 6. Simulation Realism and Controls
+## 7. Simulation Realism and Controls
 
 - **Vectorized Screening (`sim1_*`, `sim2_*`):** Retained for rapid diagnostics and explicitly labeled as capacity-unconstrained (sums every signal bar without concurrency caps).
 - **Exact Iterative Portfolio (`run_exact_simulation`):**
@@ -121,17 +157,20 @@ Full protocol details are frozen in [reports/test_protocol.md](reports/test_prot
 
 ---
 
-## 7. Limits and Methodological Caveats
+## 8. Limits and Methodological Caveats
 
 1. **Single Out-of-Sample Test Window:** Only one `2026+` test segment exists; performance in a different macro cycle (e.g., prolonged multi-year crypto winter or regulatory shock) is unmeasured.
 2. **Correlated Universe & Overlapping Labels:** The five pairs share strong BTC market beta, and adjacent 16-bar (`4h`) targets overlap by up to 15 bars. Effective independent sample size is far smaller than raw row count, which is why day-level block bootstrapping is used instead of i.i.d. standard errors.
 3. **Universe Survivorship Bias:** Five hindsight-chosen 2026 top assets overstate historical viability compared to an uncurated 2020 exchange listing universe.
 4. **Execution Approximations:** Even with `open[t+1]` entry, `2 bps` slippage, and SL-before-TP tie-breaking, intrabar 15m OHLC simulations cannot model order-book depth during flash crashes or Binance API latency/downtime. Fee calculations assume a `0.10%` spot tier.
 5. **Unbalanced / Uncalibrated Raw Scores:** Tree and boosted models use `class_weight="balanced"` / `scale_pos_weight`, shifting raw probabilities upward. Fixed thresholds (e.g., `> 0.65`) can experience signal-rate drift across regimes; inspect `threshold_drift` and `pred_prob_calibrated` before acting on any run.
+6. **Bear-Market Test Window:** BTC fell about 46% in the 2026 test period, so a strategy that does not trade looks good in comparison. The comparison says nothing about performance in other regimes.
+7. **Limited Search:** Only the 4-hour, +0.5% target (plus two validation-only alternatives), one feature set and a small set of models and thresholds were evaluated. A negative result here is not evidence that no edge exists elsewhere.
+8. **Threshold Drift Observed:** The `prob >= 0.55` baseline rule produced 0 signals on validation and 2,145 on test after the Train+Validation refit, so fixed probability cut-offs are not stable across periods.
 
 ---
 
-## 8. Two-Regime Reproduction and Automation
+## 9. Two-Regime Reproduction and Automation
 
 ### Setup (Python 3.12 on Pop!_OS / Ubuntu Linux or Windows)
 
@@ -218,7 +257,7 @@ pytest -v
 
 ---
 
-## 9. Repository Structure
+## 10. Repository Structure
 
 ```text
 Aegis-Alpha/
@@ -239,9 +278,12 @@ Aegis-Alpha/
 |   |-- 01_eda.ipynb               # Target distributions, NaN audit & correlations
 |   `-- 02_workflow_runner.ipynb   # End-to-end modular runner
 |-- reports/
-|   `-- test_protocol.md           # Frozen evaluation protocol prior to test runs
+|   |-- test_protocol.md           # Frozen evaluation protocol prior to test runs
+|   |-- model_metadata.json        # Model metrics, drift audit, tuning details
+|   `-- simulation_report_*.json   # Validation and frozen test simulation results
 |-- scripts/
-|   `-- generate_guide_pdf.py      # Reproducible generator for the beginner PDF manual
+|   |-- generate_guide_pdf.py      # Reproducible generator for the beginner PDF manual
+|   `-- target_check.py            # Validation-only check of direction / excess-return targets
 |-- src/
 |   |-- __init__.py
 |   |-- broker.py                  # Stateful spot broker (open_positions.json, exits, live guard)

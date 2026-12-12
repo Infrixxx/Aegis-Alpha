@@ -1,0 +1,763 @@
+{
+  "mode": "online",
+  "period": "validation",
+  "vectorized_summary": {
+    "note": "Quick capacity-unconstrained screen; sums every signal bar without concurrency limits.",
+    "unit_investment_usd": 100.0,
+    "round_trip_cost_rate": 0.0024,
+    "slippage_bps": 2.0,
+    "sim1_baseline": {
+      "signals": 0,
+      "win_rate": 0.0,
+      "gross_pnl_usd": 0.0,
+      "net_pnl_usd": 0.0,
+      "avg_net_return_pct": 0.0,
+      "profit_factor": 0.0
+    },
+    "sim2_custom_rule": {
+      "signals": 0,
+      "win_rate": 0.0,
+      "gross_pnl_usd": 0.0,
+      "net_pnl_usd": 0.0,
+      "avg_net_return_pct": 0.0,
+      "profit_factor": 0.0
+    }
+  },
+  "exact_metrics": {
+    "initial_capital": 10000.0,
+    "final_equity": 10000.0,
+    "total_return_pct": 0.0,
+    "cagr_pct": 0.0,
+    "sharpe_ratio": 0.0,
+    "max_drawdown_pct": 0.0,
+    "avg_open_positions": 0.0,
+    "avg_exposure_pct": 0.0,
+    "return_per_unit_exposure_pct": 0.0,
+    "rolling_window_days": 30,
+    "rolling_30d_return_mean_pct": 0.0,
+    "rolling_30d_return_min_pct": 0.0,
+    "rolling_30d_return_max_pct": 0.0,
+    "rolling_30d_positive_pct": 0.0,
+    "elapsed_days": 364.82,
+    "total_fees_usd": 0.0,
+    "total_trades": 0,
+    "win_rate_pct": 0.0,
+    "profit_factor": 0.0,
+    "avg_trade_pnl_usd": 0.0,
+    "exit_reasons": {},
+    "slippage_bps": 2.0,
+    "entry_timing": "next_bar_open"
+  },
+  "benchmark_metrics": {
+    "initial_capital": 10000.0,
+    "final_equity": 9345.81,
+    "total_return_pct": -6.542,
+    "cagr_pct": -6.549,
+    "sharpe_ratio": 0.0219,
+    "max_drawdown_pct": -35.763,
+    "avg_open_positions": 0.0,
+    "avg_exposure_pct": 100.0,
+    "return_per_unit_exposure_pct": -6.542,
+    "rolling_window_days": 30,
+    "rolling_30d_return_mean_pct": -0.467,
+    "rolling_30d_return_min_pct": -23.734,
+    "rolling_30d_return_max_pct": 35.297,
+    "rolling_30d_positive_pct": 44.78,
+    "elapsed_days": 364.82,
+    "total_fees_usd": 10.0,
+    "total_trades": 0,
+    "win_rate_pct": 0.0,
+    "profit_factor": 0.0,
+    "avg_trade_pnl_usd": 0.0,
+    "exit_reasons": {},
+    "benchmark_symbol": "BTC/USDT"
+  },
+  "basket_benchmark_metrics": {
+    "initial_capital": 10000.0,
+    "final_equity": 8204.67,
+    "total_return_pct": -17.953,
+    "cagr_pct": -17.972,
+    "sharpe_ratio": -0.0404,
+    "max_drawdown_pct": -47.59,
+    "avg_open_positions": 0.0,
+    "avg_exposure_pct": 100.0,
+    "return_per_unit_exposure_pct": -17.953,
+    "rolling_window_days": 30,
+    "rolling_30d_return_mean_pct": -0.988,
+    "rolling_30d_return_min_pct": -28.596,
+    "rolling_30d_return_max_pct": 43.428,
+    "rolling_30d_positive_pct": 42.09,
+    "elapsed_days": 364.82,
+    "total_fees_usd": 10.0,
+    "total_trades": 0,
+    "win_rate_pct": 0.0,
+    "profit_factor": 0.0,
+    "avg_trade_pnl_usd": 0.0,
+    "exit_reasons": {},
+    "benchmark_symbol": "EW_BASKET_5"
+  },
+  "cash_benchmark_metrics": {
+    "initial_capital": 10000.0,
+    "final_equity": 10000.0,
+    "total_return_pct": 0.0,
+    "cagr_pct": 0.0,
+    "sharpe_ratio": 0.0,
+    "max_drawdown_pct": 0.0,
+    "avg_open_positions": 0.0,
+    "avg_exposure_pct": 0.0,
+    "return_per_unit_exposure_pct": 0.0,
+    "rolling_window_days": 30,
+    "rolling_30d_return_mean_pct": 0.0,
+    "rolling_30d_return_min_pct": 0.0,
+    "rolling_30d_return_max_pct": 0.0,
+    "rolling_30d_positive_pct": 0.0,
+    "elapsed_days": 364.82,
+    "total_fees_usd": 0.0,
+    "total_trades": 0,
+    "win_rate_pct": 0.0,
+    "profit_factor": 0.0,
+    "avg_trade_pnl_usd": 0.0,
+    "exit_reasons": {},
+    "benchmark_symbol": "USDT_CASH"
+  },
+  "slippage_sensitivity": [
+    {
+      "slippage_bps": 0.0,
+      "final_equity": 10000.0,
+      "total_return_pct": 0.0,
+      "sharpe_ratio": 0.0,
+      "max_drawdown_pct": 0.0,
+      "total_trades": 0
+    },
+    {
+      "slippage_bps": 2.0,
+      "final_equity": 10000.0,
+      "total_return_pct": 0.0,
+      "sharpe_ratio": 0.0,
+      "max_drawdown_pct": 0.0,
+      "total_trades": 0
+    },
+    {
+      "slippage_bps": 5.0,
+      "final_equity": 10000.0,
+      "total_return_pct": 0.0,
+      "sharpe_ratio": 0.0,
+      "max_drawdown_pct": 0.0,
+      "total_trades": 0
+    },
+    {
+      "slippage_bps": 10.0,
+      "final_equity": 10000.0,
+      "total_return_pct": 0.0,
+      "sharpe_ratio": 0.0,
+      "max_drawdown_pct": 0.0,
+      "total_trades": 0
+    }
+  ],
+  "control_strategies": {
+    "ctrl_no_gates_050": {
+      "signals": 73887,
+      "base_rate": 0.29748,
+      "precision": 0.37159,
+      "lift": 1.249,
+      "exact_return_pct": -88.09,
+      "exact_sharpe": -7.5419,
+      "exact_max_dd_pct": -88.529,
+      "avg_exposure_pct": 22.93,
+      "exact_trades": 5805
+    },
+    "ctrl_prob_only_065": {
+      "signals": 0,
+      "base_rate": 0.29748,
+      "precision": 0.0,
+      "lift": 0.0,
+      "exact_return_pct": 0.0,
+      "exact_sharpe": 0.0,
+      "exact_max_dd_pct": 0.0,
+      "avg_exposure_pct": 0.0,
+      "exact_trades": 0
+    },
+    "ctrl_no_fg": {
+      "signals": 0,
+      "base_rate": 0.29748,
+      "precision": 0.0,
+      "lift": 0.0,
+      "exact_return_pct": 0.0,
+      "exact_sharpe": 0.0,
+      "exact_max_dd_pct": 0.0,
+      "avg_exposure_pct": 0.0,
+      "exact_trades": 0
+    },
+    "ctrl_no_vol": {
+      "signals": 0,
+      "base_rate": 0.29748,
+      "precision": 0.0,
+      "lift": 0.0,
+      "exact_return_pct": 0.0,
+      "exact_sharpe": 0.0,
+      "exact_max_dd_pct": 0.0,
+      "avg_exposure_pct": 0.0,
+      "exact_trades": 0
+    },
+    "ctrl_no_rsi": {
+      "signals": 0,
+      "base_rate": 0.29748,
+      "precision": 0.0,
+      "lift": 0.0,
+      "exact_return_pct": 0.0,
+      "exact_sharpe": 0.0,
+      "exact_max_dd_pct": 0.0,
+      "avg_exposure_pct": 0.0,
+      "exact_trades": 0
+    },
+    "ctrl_full_custom": {
+      "signals": 0,
+      "base_rate": 0.29748,
+      "precision": 0.0,
+      "lift": 0.0,
+      "exact_return_pct": 0.0,
+      "exact_sharpe": 0.0,
+      "exact_max_dd_pct": 0.0,
+      "avg_exposure_pct": 0.0,
+      "exact_trades": 0
+    },
+    "ctrl_random_matched": {
+      "signals": 0,
+      "base_rate": 0.29748,
+      "precision": 0.0,
+      "lift": 0.0,
+      "exact_return_pct": 0.0,
+      "exact_sharpe": 0.0,
+      "exact_max_dd_pct": 0.0,
+      "avg_exposure_pct": 0.0,
+      "exact_trades": 0
+    }
+  },
+  "top_decile_metrics": {
+    "top_share": 0.1,
+    "prob_cutoff": 0.51101,
+    "overall": {
+      "count": 18363,
+      "base_rate": 0.29748,
+      "precision": 0.4398,
+      "lift": 1.478,
+      "median_fwd_return_4h": 0.00222
+    },
+    "by_month": [
+      {
+        "year_month": "2025-01",
+        "rows": 14880,
+        "top_decile_count": 1523,
+        "base_rate": 0.31767,
+        "top_decile_precision": 0.46028,
+        "lift": 1.449,
+        "median_fwd_return_4h": 0.00221
+      },
+      {
+        "year_month": "2025-02",
+        "rows": 13440,
+        "top_decile_count": 1405,
+        "base_rate": 0.30923,
+        "top_decile_precision": 0.55445,
+        "lift": 1.793,
+        "median_fwd_return_4h": 0.0077
+      },
+      {
+        "year_month": "2025-03",
+        "rows": 14880,
+        "top_decile_count": 1489,
+        "base_rate": 0.31882,
+        "top_decile_precision": 0.41034,
+        "lift": 1.287,
+        "median_fwd_return_4h": -0.00029
+      },
+      {
+        "year_month": "2025-04",
+        "rows": 14400,
+        "top_decile_count": 1440,
+        "base_rate": 0.31444,
+        "top_decile_precision": 0.53125,
+        "lift": 1.689,
+        "median_fwd_return_4h": 0.00669
+      },
+      {
+        "year_month": "2025-05",
+        "rows": 14880,
+        "top_decile_count": 1512,
+        "base_rate": 0.31089,
+        "top_decile_precision": 0.42328,
+        "lift": 1.362,
+        "median_fwd_return_4h": 0.00193
+      },
+      {
+        "year_month": "2025-06",
+        "rows": 14400,
+        "top_decile_count": 1444,
+        "base_rate": 0.26951,
+        "top_decile_precision": 0.43698,
+        "lift": 1.621,
+        "median_fwd_return_4h": 0.00273
+      },
+      {
+        "year_month": "2025-07",
+        "rows": 14880,
+        "top_decile_count": 1494,
+        "base_rate": 0.3078,
+        "top_decile_precision": 0.43039,
+        "lift": 1.398,
+        "median_fwd_return_4h": 0.00163
+      },
+      {
+        "year_month": "2025-08",
+        "rows": 14880,
+        "top_decile_count": 1491,
+        "base_rate": 0.30484,
+        "top_decile_precision": 0.35815,
+        "lift": 1.175,
+        "median_fwd_return_4h": -0.0
+      },
+      {
+        "year_month": "2025-09",
+        "rows": 14400,
+        "top_decile_count": 1465,
+        "base_rate": 0.25,
+        "top_decile_precision": 0.37338,
+        "lift": 1.494,
+        "median_fwd_return_4h": 0.00066
+      },
+      {
+        "year_month": "2025-10",
+        "rows": 14880,
+        "top_decile_count": 1529,
+        "base_rate": 0.31862,
+        "top_decile_precision": 0.39961,
+        "lift": 1.254,
+        "median_fwd_return_4h": 0.00034
+      },
+      {
+        "year_month": "2025-11",
+        "rows": 14400,
+        "top_decile_count": 1440,
+        "base_rate": 0.29486,
+        "top_decile_precision": 0.46181,
+        "lift": 1.566,
+        "median_fwd_return_4h": 0.00345
+      },
+      {
+        "year_month": "2025-12",
+        "rows": 14800,
+        "top_decile_count": 1521,
+        "base_rate": 0.25203,
+        "top_decile_precision": 0.36226,
+        "lift": 1.437,
+        "median_fwd_return_4h": 0.00104
+      }
+    ]
+  },
+  "bootstrap_ci": {
+    "roc_auc_ci_95": [
+      0.59881,
+      0.62686
+    ],
+    "roc_auc_boot_mean": 0.61421,
+    "sharpe_ci_95": [
+      0.0,
+      0.0
+    ],
+    "sharpe_boot_mean": 0.0,
+    "n_boot": 150
+  },
+  "diagnostics": {
+    "by_ticker": [
+      {
+        "symbol": "ADA/USDT",
+        "total_bars": 35024,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3454,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "symbol": "BNB/USDT",
+        "total_bars": 35024,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.264,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "symbol": "BTC/USDT",
+        "total_bars": 35024,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.214,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "symbol": "ETH/USDT",
+        "total_bars": 35024,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3141,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "symbol": "SOL/USDT",
+        "total_bars": 35024,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3498,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      }
+    ],
+    "by_month": [
+      {
+        "year_month": "2025-01",
+        "total_bars": 14880,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3177,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "year_month": "2025-02",
+        "total_bars": 13440,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3092,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "year_month": "2025-03",
+        "total_bars": 14880,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3188,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "year_month": "2025-04",
+        "total_bars": 14400,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3144,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "year_month": "2025-05",
+        "total_bars": 14880,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3109,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "year_month": "2025-06",
+        "total_bars": 14400,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.2695,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "year_month": "2025-07",
+        "total_bars": 14880,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3078,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "year_month": "2025-08",
+        "total_bars": 14880,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3048,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "year_month": "2025-09",
+        "total_bars": 14400,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.25,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "year_month": "2025-10",
+        "total_bars": 14880,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3186,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "year_month": "2025-11",
+        "total_bars": 14400,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.2949,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "year_month": "2025-12",
+        "total_bars": 14800,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.252,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      }
+    ],
+    "by_sentiment_regime": [
+      {
+        "sentiment_regime": "extreme_fear",
+        "total_bars": 28240,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3285,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "sentiment_regime": "extreme_greed",
+        "total_bars": 8160,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.2827,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "sentiment_regime": "fear",
+        "total_bars": 40320,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.2873,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "sentiment_regime": "greed",
+        "total_bars": 63360,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3001,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "sentiment_regime": "neutral",
+        "total_bars": 35040,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.2829,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      }
+    ],
+    "by_volatility_regime": [
+      {
+        "volatility_regime": "extreme",
+        "total_bars": 19383,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.3829,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "volatility_regime": "high",
+        "total_bars": 24315,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.337,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "volatility_regime": "low",
+        "total_bars": 49926,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.2493,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      },
+      {
+        "volatility_regime": "normal",
+        "total_bars": 81496,
+        "signals": 0,
+        "signal_rate": 0.0,
+        "base_rate": 0.2949,
+        "precision": 0.0,
+        "lift": 0.0,
+        "vector_net_pnl_usd": 0.0,
+        "exact_trades": 0,
+        "exact_win_rate": 0.0,
+        "exact_net_pnl_usd": 0.0
+      }
+    ],
+    "false_positive_debugging": {
+      "base_rate": 0.2975,
+      "baseline_signals": 0,
+      "baseline_false_positives": 0,
+      "baseline_precision": 0.0,
+      "baseline_lift": 0.0,
+      "custom_signals": 0,
+      "custom_true_positives": 0,
+      "custom_false_positives": 0,
+      "custom_precision": 0.0,
+      "custom_lift": 0.0,
+      "false_positive_reduction_pct": 0.0,
+      "fp_vs_tp_feature_profile": {
+        "rsi_14": {
+          "tp_mean": 0.0,
+          "fp_mean": 0.0,
+          "fp_minus_tp": 0.0
+        },
+        "atr_pct_14": {
+          "tp_mean": 0.0,
+          "fp_mean": 0.0,
+          "fp_minus_tp": 0.0
+        },
+        "vol_24h": {
+          "tp_mean": 0.0,
+          "fp_mean": 0.0,
+          "fp_minus_tp": 0.0
+        },
+        "ema_50_200_ratio": {
+          "tp_mean": 0.0,
+          "fp_mean": 0.0,
+          "fp_minus_tp": 0.0
+        },
+        "vwap_ratio": {
+          "tp_mean": 0.0,
+          "fp_mean": 0.0,
+          "fp_minus_tp": 0.0
+        },
+        "fg_value": {
+          "tp_mean": 0.0,
+          "fp_mean": 0.0,
+          "fp_minus_tp": 0.0
+        }
+      }
+    }
+  }
+}
