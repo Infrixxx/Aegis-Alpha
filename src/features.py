@@ -408,9 +408,12 @@ def _compute_symbol_indicators(group: pd.DataFrame) -> pd.DataFrame:
     )
     g["volatility_regime"] = np.where(g["vol_24h"].isna(), "normal", vol_regime)
 
-    # 10. Forward target columns (computed strictly inside each symbol group)
-    g["future_return_15m"] = (close_p.shift(-1) / (close_p + eps)) - 1.0
-    g["future_return_4h"] = (close_p.shift(-TARGET_HORIZON_BARS) / (close_p + eps)) - 1.0
+    # 10. Tradeable forward target columns (entry at next bar open[t+1] -> exit at close[t+16])
+    g["next_open"] = open_p.shift(-1)
+    g["future_return_15m"] = (close_p.shift(-1) / (g["next_open"] + eps)) - 1.0
+    g["future_return_4h"] = (
+        close_p.shift(-TARGET_HORIZON_BARS) / (g["next_open"] + eps)
+    ) - 1.0
     g[TARGET_COL] = np.where(
         g["future_return_4h"].notna(),
         (g["future_return_4h"] >= TARGET_RETURN_THRESHOLD).astype(int),
