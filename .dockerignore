@@ -1,0 +1,38 @@
+# Secrets and environment files
+.env
+.env.*
+!.env.example
+
+# Version control and caches
+.git/
+.gitignore
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Local databases, state, logs, and large binary model weights
+data/
+logs/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.parquet
+*.csv
+models/*.joblib
+models/*.pt
+models/*.pth
+
+# Documentation bundles and generated PDFs
+aegis_alpha_complete.txt
+*.pdf

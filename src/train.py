@@ -73,12 +73,15 @@ def chronological_split(
     val_end_iso: str = VAL_END_ISO,
     test_start_iso: str = TEST_START_ISO,
 ) -> ChronologicalSplit:
-    """Split dataset chronologically into Train (2020-2024), Val (2025), and Test (2026).
+    """Split labelled dataset chronologically into Train (2020-2024), Val (2025), and Test (2026).
 
-    Falls back to a strict chronological 70/15/15 timestamp split only when
-    running on a short custom subset that does not span 2020-2026.
+    Rows with missing targets (e.g., the newest 16 live bars) are filtered out
+    here so they are never used in training/evaluation, while remaining available
+    for live scoring.
     """
-    ordered = df.sort_values(["timestamp", "symbol"]).reset_index(drop=True)
+    labelled = df.dropna(subset=TO_PREDICT).copy()
+    labelled[TARGET_COL] = labelled[TARGET_COL].astype(int)
+    ordered = labelled.sort_values(["timestamp", "symbol"]).reset_index(drop=True)
     dt = pd.to_datetime(ordered["datetime"], utc=True)
 
     train_end = pd.Timestamp(train_end_iso)

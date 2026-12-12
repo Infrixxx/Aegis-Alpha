@@ -3,7 +3,7 @@
 .env.*
 !.env.example
 
-# Data and SQLite databases
+# Data, runtime state, and SQLite databases
 data/
 *.db
 *.db-wal
@@ -12,6 +12,13 @@ data/
 *.sqlite3
 *.parquet
 *.csv
+
+# Heavy binary model weights (keep lightweight JSON reports in reports/)
+models/*.joblib
+models/*.pt
+models/*.pth
+models/*.parquet
+models/*.csv
 
 # Python bytecode and caches
 __pycache__/

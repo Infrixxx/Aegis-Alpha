@@ -207,14 +207,15 @@ def merge_ohlcv_and_fear_greed(
             tz="UTC",
         ).strftime("%Y-%m-%d")
         fg_daily = pd.DataFrame({"date_utc": date_range}).merge(fg, on="date_utc", how="left")
-        fg_daily["fg_value"] = fg_daily["fg_value"].ffill().bfill().fillna(50.0)
-        fg_daily["fg_classification"] = fg_daily["fg_classification"].ffill().bfill().fillna("Neutral")
+        # Strictly causal forward-fill only (never backfill future sentiment)
+        fg_daily["fg_value"] = fg_daily["fg_value"].ffill().fillna(50.0)
+        fg_daily["fg_classification"] = fg_daily["fg_classification"].ffill().fillna("Neutral")
 
         # Compute daily Fear & Greed lags cleanly on daily series prior to 15m join
-        fg_daily["fg_value_lag_1d"] = fg_daily["fg_value"].shift(1)
-        fg_daily["fg_value_lag_3d"] = fg_daily["fg_value"].shift(3)
-        fg_daily["fg_value_lag_7d"] = fg_daily["fg_value"].shift(7)
-        fg_daily["fg_change_1d"] = fg_daily["fg_value"] - fg_daily["fg_value_lag_1d"]
+        fg_daily["fg_value_lag_1d"] = fg_daily["fg_value"].shift(1).fillna(50.0)
+        fg_daily["fg_value_lag_3d"] = fg_daily["fg_value"].shift(3).fillna(50.0)
+        fg_daily["fg_value_lag_7d"] = fg_daily["fg_value"].shift(7).fillna(50.0)
+        fg_daily["fg_change_1d"] = (fg_daily["fg_value"] - fg_daily["fg_value_lag_1d"]).fillna(0.0)
         fg_daily["fg_rolling_7d_mean"] = fg_daily["fg_value"].rolling(7, min_periods=1).mean()
 
         df = df.merge(fg_daily, on="date_utc", how="left")
@@ -229,7 +230,7 @@ def merge_ohlcv_and_fear_greed(
         df["fg_rolling_7d_mean"] = 50.0
 
     for col in ("fg_value", "fg_value_lag_1d", "fg_value_lag_3d", "fg_value_lag_7d", "fg_rolling_7d_mean"):
-        df[col] = df[col].ffill().bfill().fillna(50.0).astype("float64")
+        df[col] = df[col].fillna(50.0).astype("float64")
     df["fg_change_1d"] = df["fg_change_1d"].fillna(0.0).astype("float64")
 
     return df
@@ -486,7 +487,7 @@ def build_feature_dataframe(
     df_ohlcv: pd.DataFrame,
     df_fg: pd.DataFrame | None = None,
     drop_na_features: bool = True,
-    drop_na_target: bool = True,
+    drop_na_target: bool = False,
 ) -> pd.DataFrame:
     """End-to-end feature engineering from raw OHLCV and Fear & Greed DataFrames."""
     if df_ohlcv.empty:
@@ -528,7 +529,7 @@ def build_features_from_sqlite(
     db_path: Path = DB_PATH,
     symbols: Sequence[str] | None = None,
     drop_na_features: bool = True,
-    drop_na_target: bool = True,
+    drop_na_target: bool = False,
 ) -> pd.DataFrame:
     """Convenience wrapper to load SQLite tables and generate the feature DataFrame."""
     df_ohlcv, df_fg = load_raw_tables_from_sqlite(db_path=db_path, symbols=symbols)

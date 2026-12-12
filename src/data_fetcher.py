@@ -27,6 +27,7 @@ from src.config import (
     DB_PATH,
     FEAR_GREED_API_URL,
     FEAR_GREED_WEB_URL,
+    LIVE_SIGNAL_MAX_AGE_BARS,
     MAX_RETRIES,
     OHLCV_BATCH_LIMIT,
     REQUEST_TIMEOUT_SEC,
@@ -36,6 +37,7 @@ from src.config import (
     SYMBOLS,
     TIMEFRAME,
     TIMEFRAME_MS,
+    USER_AGENT,
     configure_logging,
     ensure_directories,
 )
@@ -43,10 +45,7 @@ from src.config import (
 logger = logging.getLogger("aegis_alpha.data_fetcher")
 
 HTTP_HEADERS: dict[str, str] = {
-    "User-Agent": (
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-    ),
+    "User-Agent": USER_AGENT,
     "Accept": "application/json, text/html;q=0.9, */*;q=0.8",
 }
 
@@ -742,6 +741,74 @@ def get_database_summary(conn: sqlite3.Connection) -> dict[str, Any]:
         "fear_greed_min_date": fg_row["min_date"] if fg_row else None,
         "fear_greed_max_date": fg_row["max_date"] if fg_row else None,
     }
+
+
+def check_candle_freshness(
+    conn: sqlite3.Connection,
+    symbols: Sequence[str] = SYMBOLS,
+    max_age_bars: int = LIVE_SIGNAL_MAX_AGE_BARS,
+    timeframe_ms: int = TIMEFRAME_MS,
+    now_ms: int | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return symbols whose latest stored candle is older than max_age_bars."""
+    expected_latest = _get_latest_closed_candle_open_ms(
+        timeframe_ms=timeframe_ms, now_ms=now_ms
+    )
+    stale: dict[str, dict[str, Any]] = {}
+    for sym in symbols:
+        latest_ts = get_latest_ohlcv_timestamp(conn, sym)
+        if latest_ts is None:
+            stale[sym] = {"latest_utc": "NONE", "age_bars": None}
+            continue
+        age_bars = max(0, int((expected_latest - latest_ts) // timeframe_ms))
+        if age_bars > max_age_bars:
+            stale[sym] = {
+                "latest_utc": epoch_ms_to_iso(latest_ts),
+                "age_bars": age_bars,
+            }
+    return stale
+
+
+def audit_time_gaps(
+    conn: sqlite3.Connection,
+    symbols: Sequence[str] = SYMBOLS,
+    timeframe_ms: int = TIMEFRAME_MS,
+) -> dict[str, dict[str, Any]]:
+    """Audit missing 15m intervals and daily bar completeness per symbol."""
+    report: dict[str, dict[str, Any]] = {}
+    for sym in symbols:
+        rows = conn.execute(
+            "SELECT timestamp FROM ohlcv WHERE symbol = ? ORDER BY timestamp;",
+            (sym,),
+        ).fetchall()
+        ts_list = [int(r["timestamp"]) for r in rows]
+        if len(ts_list) < 2:
+            report[sym] = {
+                "stored_bars": len(ts_list),
+                "expected_bars": len(ts_list),
+                "gap_events": 0,
+                "missing_bars": 0,
+                "completeness_pct": 100.0 if ts_list else 0.0,
+            }
+            continue
+
+        expected_bars = int(((ts_list[-1] - ts_list[0]) // timeframe_ms) + 1)
+        gap_events = 0
+        missing_bars = 0
+        for prev_ts, cur_ts in zip(ts_list, ts_list[1:]):
+            diff = cur_ts - prev_ts
+            if diff > timeframe_ms:
+                gap_events += 1
+                missing_bars += int((diff // timeframe_ms) - 1)
+        completeness = (len(ts_list) / expected_bars * 100.0) if expected_bars > 0 else 0.0
+        report[sym] = {
+            "stored_bars": len(ts_list),
+            "expected_bars": expected_bars,
+            "gap_events": gap_events,
+            "missing_bars": missing_bars,
+            "completeness_pct": round(completeness, 4),
+        }
+    return report
 
 
 def format_database_summary(summary: dict[str, Any]) -> str:
