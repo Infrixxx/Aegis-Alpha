@@ -1,368 +1,263 @@
-# Aegis Alpha: End-to-End Algorithmic Crypto Trading Pipeline
+# Aegis Alpha: Algorithmic Crypto Research and Execution Pipeline
 
-Aegis Alpha is a production-grade, modular quantitative research and algorithmic trading system built for Python 3.12 (Pop!_OS / Ubuntu Linux) and engineered to satisfy every technical criterion of the DataTalks.Club Stock Markets Analytics Zoomcamp grading rubric.
+**Disclaimer:** Aegis Alpha is an open-source research and educational project built for the DataTalks.Club Stock Markets Analytics Zoomcamp. It is **not** financial or investment advice. Automated order execution defaults to `DRY_RUN` simulation mode and requires explicit dual opt-in before routing live orders.
 
-The pipeline ingests more than 1,050,000 15-minute OHLCV candles across five high-liquidity cryptocurrency spot pairs alongside historical Crypto Fear & Greed sentiment data into a WAL-enabled SQLite database, generates 40 continuous technical/sentiment features plus 57 categorical dummy indicators, trains four classical and deep-learning classifiers with strict chronological splits, evaluates strategies using both vectorized and exact event-driven portfolio simulations against a BTC Buy-and-Hold benchmark, and automates execution via Binance Spot Testnet, Telegram notifications, Cron, and Docker.
-
----
-
-## Table of Contents
-
-1. [Problem Description](#1-problem-description)
-2. [System Architecture](#2-system-architecture)
-3. [Data Sources and SQLite Storage Schema](#3-data-sources-and-sqlite-storage-schema)
-4. [Feature Engineering and 40+ Feature Dictionary](#4-feature-engineering-and-40-feature-dictionary)
-5. [Exploratory Data Analysis (EDA) Methodology and Findings](#5-exploratory-data-analysis-eda-methodology-and-findings)
-6. [Multi-Model Training, Tuning, and Custom Decision Rules](#6-multi-model-training-tuning-and-custom-decision-rules)
-7. [Trading Simulations: Vectorized vs. Exact Iterative vs. Benchmark](#7-trading-simulations-vectorized-vs-exact-iterative-vs-benchmark)
-8. [Error Analysis and False Positive Debugging](#8-error-analysis-and-false-positive-debugging)
-9. [Two-Regime Reproduction Guide (Offline vs. Online)](#9-two-regime-reproduction-guide-offline-vs-online)
-10. [Automation: Cron Schedule, Docker, Broker, and Telegram](#10-automation-cron-schedule-docker-broker-and-telegram)
-11. [Repository Structure and Security Controls](#11-repository-structure-and-security-controls)
+**Beginner Guide:** For a plain-English walkthrough designed for readers with no prior background in quantitative trading or Python, read [docs/Aegis_Alpha_User_Guide.pdf](docs/Aegis_Alpha_User_Guide.pdf).
 
 ---
 
-## 1. Problem Description
+## 1. Status and Verification Summary
 
-Cryptocurrency spot markets operate 24/7 with frequent volatility clustering, rapid sentiment reversals, and non-trivial exchange transaction fees (0.10% maker/taker per side on Binance, or 0.20% round-trip). Naive technical crossover strategies suffer from excessive turnover and severe whipsaws during liquidation cascades.
+- **Automated Test Suite:** `19/19` `pytest` checks pass locally (`tests/`), covering future-leakage invariance (`test_features_ignore_the_future`), next-bar-open entry and Stop-Loss-before-Take-Profit tie-breaking, max-3 slot enforcement, stateful broker duplicate-buy prevention and horizon exits, live-trading dual guard, Telegram token redaction, closed-candle cutoff, and SQLite WAL incremental loading.
+- **Data Scope Note:** Raw historical OHLCV data (`data/market_data.db`, >1M 15-minute bars across 5 pairs from `2020-01-01`) is gitignored due to size. Run `python main.py --mode online --train --export-offline-snapshot` locally (or supply an offline snapshot via `--offline-url`) to populate `reports/model_metadata.json` and `reports/simulation_report_validation.json` / `reports/simulation_report_test.json` with full multi-year metrics.
 
-**Quantitative Objective:** Predict short-horizon upward momentum events where an asset delivers at least a `+0.50%` return over the next 4 hours (16 consecutive 15-minute candles), providing a `2.5x` buffer over Binance round-trip fees:
+### Summary Comparison Structure (Validation vs. Frozen Test)
 
-- **Prediction Target (`TO_PREDICT`):** `is_positive_growth_4h = 1` if `(close[t + 16] / close[t]) - 1 >= 0.005`, else `0`.
-- **Asset Universe (5 Pairs):** `BTC/USDT`, `ETH/USDT`, `SOL/USDT`, `BNB/USDT`, `ADA/USDT`.
-- **Frequency and Horizon:** 15-minute (`15m`) OHLCV bars from `2020-01-01T00:00:00Z` to present (`>1,050,000` rows total).
-- **Risk Mandate:** Maximize risk-adjusted returns (Sharpe Ratio and CAGR) while strictly limiting drawdowns via contrarian sentiment filtering (`fg_value < 45`), extreme-volatility exclusion, a 3-position concurrency cap, probability-scaled sizing, and hard `2%` Stop-Loss / `4%` Take-Profit exits.
+Every full evaluation writes the following comparison into `reports/simulation_report_<period>.json` (default `--period validation`; `--period test` requires `--confirm-frozen` per [reports/test_protocol.md](reports/test_protocol.md)):
+
+| Strategy / Benchmark | Evaluation Role | Entry / Cost Model | Key Reported Metrics |
+| :--- | :--- | :--- | :--- |
+| `pred_custom_rule` (Exact Sim) | Primary 4-gate strategy (`prob > 0.65`, `FG < 45`, `vol != extreme`, `RSI < 70`) | Next-bar `open[t+1]`, `0.10%` fee/side, `2 bps` slippage, max 3 pos, 2% SL / 4% TP | Total Return, CAGR, Sharpe (+ 95% block-bootstrap CI), MaxDD, Avg Exposure %, Return/Exposure, Win Rate |
+| `ctrl_no_gates_050` | Unfiltered model baseline (`prob > 0.50`) | Same exact execution rules | Isolates whether the 4 gates improve precision and Sharpe |
+| `ctrl_random_matched` | Seeded random entry matching monthly signal counts | Same exact execution rules | Null control verifying model selection beats random timing |
+| `BTC/USDT` Buy-and-Hold | Single-asset passive crypto benchmark | `open[0]` entry, `0.10%` fee, `100%` exposure | Total Return, CAGR, Sharpe, MaxDD |
+| `5-Coin Equal-Weight Basket` | Universe passive benchmark | `open[0]` equal split, `0.10%` fee, `100%` exposure | Total Return, CAGR, Sharpe, MaxDD |
+| `USDT Cash` | Zero-risk cash baseline | `0%` exposure | `0.00%` return, `0.00%` MaxDD |
 
 ---
 
-## 2. System Architecture
+## 2. Problem Description and Target Definition
+
+Cryptocurrency spot markets trade 24/7 with pronounced volatility clustering and non-trivial exchange fees (`0.10%` per side on Binance, or `0.20%` round-trip plus slippage).
+
+- **Prediction Target (`TO_PREDICT`):** `is_positive_growth_4h = 1` if `(close[t+16] / open[t+1]) - 1.0 >= 0.005`, else `0`. Defining the return from the **next bar open (`open[t+1]`)** ensures the model is trained strictly on a price executable after bar `t` closes.
+- **Asset Universe (5 Pairs):** `BTC/USDT`, `ETH/USDT`, `SOL/USDT`, `BNB/USDT`, `ADA/USDT` at `15m` resolution from `2020-01-01T00:00:00Z`.
+- **Universe Selection & Survivorship Bias Note:** These five liquid USDT pairs were selected in 2026 based on current market capitalization and Binance spot liquidity. Backtesting hindsight-selected survivors from 2020 introduces upward survivorship bias, and `SOL/USDT` began trading on Binance later than `2020-01-01` (August 2020), so per-symbol row counts are unequal.
+
+---
+
+## 3. System Architecture
 
 ```text
 +-------------------------------------------------------------------------+
 | PHASE 1: INCREMENTAL INGESTION (src/data_fetcher.py)                    |
 |  - Binance 15m OHLCV via ccxt (enableRateLimit=True, limit=1000 loop)   |
+|  - Closed-candle boundary guard + exponential-backoff retries           |
 |  - Crypto Fear & Greed API + BeautifulSoup / Playwright fallbacks       |
-|  - SQLite WAL storage (data/market_data.db) with composite PKs          |
+|  - SQLite WAL storage (data/market_data.db), composite PK (sym, ts)     |
+|  - Freshness & 15m time-gap audit helpers (src/check_sources.py)        |
 +------------------------------------+------------------------------------+
                                      |
                                      v
 +-------------------------------------------------------------------------+
-| PHASE 2: FEATURE ENGINEERING & EDA (src/features.py, 01_eda.ipynb)      |
-|  - Leakage-free UTC daily join + lagged sentiment features              |
-|  - 40 NUMERIC technical/volatility/volume/sentiment features (pandas_ta)|
-|  - 6 DUMMIES transformation sets (57 binary indicators)                 |
+| PHASE 2: CAUSAL FEATURES & EDA (src/features.py, 01_eda.ipynb)          |
+|  - Causal UTC daily Fear & Greed join (no bfill lookahead)              |
+|  - 40 NUMERIC features + 57 DUMMIES across 6 categorical sets           |
+|  - Retains newest unlabelled 16 bars (drop_na_target=False) for live    |
 +------------------------------------+------------------------------------+
                                      |
                                      v
 +-------------------------------------------------------------------------+
-| PHASE 3: CHRONOLOGICAL MODELING (src/train.py -> models/)               |
-|  - Split: Train (2020-2024) | Validation (2025) | Test (2026+)          |
-|  - Baselines: DecisionTreeClassifier, RandomForestClassifier            |
-|  - Advanced : Tuned XGBClassifier (Optuna/RandSearch), PyTorch LSTM     |
-|  - Decision : Ensemble prob > 0.65 + FG < 45 + non-extreme vol + RSI<70 |
+| PHASE 3: FROZEN PROTOCOL & MODELING (src/train.py, test_protocol.md)    |
+|  - Splits: Train (2020-2024) | Val (2025) | Test (2026+) + 16-bar embargo|
+|  - Baselines: SymbolBaseRate, VolatilityOnly, LogisticRegression        |
+|  - Tree/DL : DecisionTree, RandomForest, Optuna XGBoost, optional LSTM  |
+|  - Platt calibration on Val; Train+Val refit for frozen Test scoring    |
 +------------------------------------+------------------------------------+
                                      |
                                      v
 +-------------------------------------------------------------------------+
-| PHASE 4: SIMULATIONS & DIAGNOSTICS (src/simulator.py)                   |
-|  - Vectorized: sim1_gross_rev/sim1_net_rev vs sim2_gross_rev/sim2_net   |
-|  - Exact (itertuples): $10,000, max 3 pos, prob sizing, 0.1% fee, SL/TP |
-|  - Benchmark: BTC/USDT Buy-and-Hold (CAGR, Sharpe, MaxDD, Rolling 30d)  |
-|  - Slicing  : Precision & PnL by Ticker, Month, Sentiment, Volatility   |
+| PHASE 4: REALISTIC SIMULATIONS & CONTROLS (src/simulator.py)            |
+|  - Vectorized screen (sim1_*, sim2_*; labeled capacity-unconstrained)   |
+|  - Exact itertuples sim: open[t+1] fill, slippage_bps, max 3 pos, SL/TP |
+|  - Controls (no-gates, ablations, random), 3 benchmarks, block-boot CI  |
 +------------------------------------+------------------------------------+
                                      |
                                      v
 +-------------------------------------------------------------------------+
-| PHASE 5: AUTOMATION & EXECUTION (main.py, broker.py, notifier.py)       |
-|  - --mode online (live incremental) / --mode offline (instant review)   |
-|  - Binance Spot Testnet / Dry-Run broker + Telegram / Console alerts    |
-|  - Pop!_OS Linux Cron schedule + python:3.12-slim Dockerfile            |
+| PHASE 5: STATEFUL BROKER, ALERTS & AUTOMATION (main.py, broker, notify) |
+|  - --mode offline | --mode online | --mode update (lightweight cron)    |
+|  - Persistent open_positions.json (atomic write per order, SL/TP/exit)  |
+|  - Dual live-trading guard + redacted Telegram alerts + rate-limited err|
 +-------------------------------------------------------------------------+
 ```
 
 ---
 
-## 3. Data Sources and SQLite Storage Schema
+## 4. Data Sources, Feature Summary, and EDA
 
-| Source | Endpoint / Interface | Granularity | Volume | SQLite Table | Primary Key |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Binance Spot | `ccxt.binance({'enableRateLimit': True})` | `15m` OHLCV | >1,050,000 rows (5 pairs x ~210k bars since 2020-01-01) | `ohlcv` | `(symbol, timestamp)` (`WITHOUT ROWID`) |
-| Alternative.me | `https://api.alternative.me/fng/?limit=0&format=json` (BS4 + Playwright fallback) | Daily (`1D`) | >3,200 daily observations (since 2018-02-01) | `fear_greed` | `(timestamp)` + `UNIQUE(date_utc)` |
-
-### Database Concurrency and Incremental Sync Guarantees
-- **WAL Mode:** Every connection executes `PRAGMA journal_mode=WAL;`, `PRAGMA synchronous=NORMAL;`, and `PRAGMA busy_timeout=30000;`, enabling safe concurrent reads (EDA/inference) during scheduled writes.
-- **Incremental Resumption:** Before paginating Binance (`limit=1000`, `since = last_timestamp + 1`), `src/data_fetcher.py` executes `SELECT MAX(timestamp) FROM ohlcv WHERE symbol = ?`. Subsequent runs pull only newly closed candles, avoiding partial/unclosed bar contamination.
-- **Resilient Retries:** Transient `RateLimitExceeded`, `DDoSProtection`, `NetworkError`, and `RequestTimeout` exceptions are handled with exponential backoff.
+- **Market Data:** `ccxt.binance({'enableRateLimit': True})` fetching `15m` candles (`>1,050,000` rows across 5 pairs from 2020-01-01). Resumes via `SELECT MAX(timestamp) FROM ohlcv WHERE symbol = ?` and stores rows in SQLite with `PRAGMA journal_mode=WAL;`.
+- **Alternative Data:** Historical daily Crypto Fear & Greed Index from `https://api.alternative.me/fng/?limit=0&format=json` (with BeautifulSoup/Playwright fallbacks).
+- **Feature Contract ([docs/features.md](docs/features.md)):** Every feature uses only data available at or before bar `t` close, verified by `tests/test_features.py::test_features_ignore_the_future`:
+  - `TO_PREDICT` (1): `is_positive_growth_4h`
+  - `NUMERIC` (40): RSI-14, MACD/Signal/Hist, Bollinger Upper/Mid/Lower/Bandwidth/%B, ATR-14 & ATR%, EMA-9/21/50/200 & spreads, 1h/4h/24h realized volatility, OBV & OBV momentum, rolling 24h VWAP ratio, volume z-score, Fear & Greed value/lags/change/7d mean, 52-week low/high ratios, multi-horizon returns, and candle ratios.
+  - `DUMMIES` (57 across 6 sets): `hour_of_day` (24), `day_of_week` (7), `month` (12), causal trailing-quantile `volatility_regime_bins` (4), `sentiment_regime_dummies` (5), and `symbol` (5).
+- **EDA Notebook:** [notebooks/01_eda.ipynb](notebooks/01_eda.ipynb) audits warmup NaNs, class balance per asset/year/regime, and Pearson feature correlations against `TO_PREDICT`.
 
 ---
 
-## 4. Feature Engineering and 40+ Feature Dictionary
+## 5. Modeling, Calibration, and Test Discipline
 
-All feature lists are explicitly exported in `src/features.py` as `TO_PREDICT`, `NUMERIC`, `DUMMIES`, and `FEATURE_COLS`. Indicators are computed strictly per symbol in chronological order using `pandas_ta` (with deterministic vectorized Pandas fallbacks).
+Full protocol details are frozen in [reports/test_protocol.md](reports/test_protocol.md).
 
-### Target Contract (`TO_PREDICT`)
-| Column | Type | Definition |
-| :--- | :--- | :--- |
-| `is_positive_growth_4h` | `int` (0/1) | `1` when `(close.shift(-16) / close) - 1.0 >= 0.005`, else `0`. |
-
-### Continuous Features (`NUMERIC` - 40 Features)
-
-| Category | Feature Name | Definition / Formula |
-| :--- | :--- | :--- |
-| Momentum (`pandas_ta`) | `rsi_14` | 14-period Relative Strength Index |
-| Momentum (`pandas_ta`) | `macd` | MACD line (EMA 12 minus EMA 26) |
-| Momentum (`pandas_ta`) | `macd_signal` | 9-period EMA signal line of MACD |
-| Momentum (`pandas_ta`) | `macd_hist` | MACD histogram (`macd - macd_signal`) |
-| Volatility Bands (`pandas_ta`) | `bb_upper` | 20-period Bollinger Band Upper (`+2.0` std) |
-| Volatility Bands (`pandas_ta`) | `bb_mid` | 20-period Bollinger Band Mid (SMA 20) |
-| Volatility Bands (`pandas_ta`) | `bb_lower` | 20-period Bollinger Band Lower (`-2.0` std) |
-| Volatility Bands | `bb_bandwidth` | Normalized band width: `(bb_upper - bb_lower) / bb_mid` |
-| Volatility Bands | `bb_percent_b` | Relative band position: `(close - bb_lower) / (bb_upper - bb_lower)` |
-| Volatility (`pandas_ta`) | `atr_14` | 14-period Average True Range |
-| Volatility | `atr_pct_14` | Price-normalized ATR: `atr_14 / close` |
-| Trend EMAs (`pandas_ta`) | `ema_9`, `ema_21`, `ema_50`, `ema_200` | 9, 21, 50, and 200-bar Exponential Moving Averages |
-| Trend Spreads | `ema_9_21_ratio`, `ema_50_200_ratio` | Short-term (`ema_9 / ema_21 - 1`) and macro (`ema_50 / ema_200 - 1`) trend spreads |
-| Mean Reversion | `close_to_ema_50`, `close_to_ema_200` | Distance from medium and macro trend anchors |
-| Realized Volatility | `vol_1h`, `vol_4h`, `vol_24h` | Rolling log-return standard deviation over 4, 16, and 96 bars |
-| Volume Flow (`pandas_ta`) | `obv` | On-Balance Volume cumulative flow |
-| Volume Flow | `obv_momentum_24h` | 24h OBV change scaled by 24h mean absolute OBV |
-| Liquidity Anchor | `vwap_ratio` | `close / rolling_24h_vwap` (typical price weighted by 96-bar volume) |
-| Volume Anomaly | `volume_zscore_24h` | Standardized 15m volume vs. trailing 24h mean and std |
-| Sentiment (Alt Data) | `fg_value` | Daily Crypto Fear & Greed Index (0-100) joined on UTC date |
-| Sentiment Lags | `fg_value_lag_1d`, `fg_value_lag_3d`, `fg_value_lag_7d` | 1-day, 3-day, and 7-day lagged Fear & Greed Index |
-| Sentiment Dynamics | `fg_change_1d`, `fg_rolling_7d_mean` | 1-day sentiment delta and 7-day rolling sentiment mean |
-| Macro Price Position | `price_to_52w_low`, `price_to_52w_high` | Ratio of `close` to trailing 52-week (35,040-bar) low and high |
-| Multi-Horizon Returns | `ret_15m`, `ret_1h`, `ret_4h`, `ret_24h` | Trailing 1, 4, 16, and 96-bar percentage returns |
-| Candle Microstructure | `candle_body_pct`, `candle_range_pct` | `(close - open) / open` and `(high - low) / close` |
-
-### Transformation and Dummy Feature Sets (`DUMMIES` - 6 Sets, 57 Indicators)
-
-| Set | Columns | Construction |
-| :--- | :--- | :--- |
-| 1. `hour_of_day` | `hour_0` .. `hour_23` (24 cols) | UTC hour one-hot encoding capturing Asian/EU/US session liquidity shifts |
-| 2. `day_of_week` | `dow_0` .. `dow_6` (7 cols) | Weekday vs. weekend regime encoding |
-| 3. `month` | `month_1` .. `month_12` (12 cols) | Calendar seasonality indicators |
-| 4. `volatility_regime_bins` | `vol_regime_low`, `vol_regime_normal`, `vol_regime_high`, `vol_regime_extreme` (4 cols) | Causal trailing 30-day rolling quantile bins (`<=25%`, `25-75%`, `75-90%`, `>=90%`) preventing future leakage |
-| 5. `sentiment_regime_dummies` | `sent_regime_extreme_fear`, `sent_regime_fear`, `sent_regime_neutral`, `sent_regime_greed`, `sent_regime_extreme_greed` (5 cols) | Standard Alternative.me Fear & Greed classification bins |
-| 6. `symbol` | `sym_btc_usdt` .. `sym_ada_usdt` (5 cols) | Asset-level fixed effects for cross-sectional modeling |
+1. **Embargoed Chronological Splits:** Drops `16` bars (4 hours) before the `2025-01-01` and `2026-01-01` split boundaries so forward 4h labels never bleed across splits.
+2. **Naive & Linear Baselines:**
+   - `SymbolBaseRateBaseline`: per-symbol training positive rate.
+   - `VolatilityOnlyBaseline`: `LogisticRegression` on volatility features + symbol dummies to detect whether AUC is merely volatility clustering.
+   - `LogisticRegression`: `SimpleImputer` + `StandardScaler` + L2 logistic model tuned over `C in {0.01, 0.1, 1.0}`.
+3. **Tree & Deep Models:** `DecisionTreeClassifier`, `RandomForestClassifier`, hyperparameter-tuned `XGBClassifier` (Optuna TPE or `RandomizedSearchCV` + `TimeSeriesSplit`), and optional PyTorch `CryptoLSTMClassifier` over 16-bar per-symbol windows.
+4. **Refit & Calibration:** After hyperparameter selection and early stopping on 2025 Validation, final tabular models refit on `Train + Validation` with fixed hyperparameters and tree count. Validation predictions fit a 1D Platt calibrator (`pred_prob_calibrated`), and monthly signal rates are audited for threshold drift (`check_threshold_drift`).
+5. **Test Guard:** Evaluating `--period test` requires `--confirm-frozen` in both `main.py` and `python -m src.simulator`.
 
 ---
 
-## 5. Exploratory Data Analysis (EDA) Methodology and Findings
+## 6. Simulation Realism and Controls
 
-EDA is implemented in [notebooks/01_eda.ipynb](notebooks/01_eda.ipynb) and covers four core checks:
-
-1. **Missing-Value Audit:** Raw indicator computation produces expected leading warmup NaNs (primarily 200-bar EMA and 96-bar volatility windows) plus 16 trailing target rows per symbol. After warmup/tail filtering, remaining NaNs and duplicate `(symbol, timestamp)` keys are verified at `0`.
-2. **Target Class Balance:** Across 15m crypto intervals, `is_positive_growth_4h` (`>= +0.5%` in 4h) represents roughly 30%-40% of bars depending on asset volatility (`SOL/USDT` and `ADA/USDT` exhibit higher positive-threshold frequency and wider return variance than `BTC/USDT` and `BNB/USDT`).
-3. **Sentiment and Volatility Regime Asymmetry:** Pivoting forward 4h returns across `sentiment_regime x volatility_regime` reveals that `Extreme` volatility bins carry disproportionately severe 5th-percentile tail losses, while `Fear` / `Extreme Fear` regimes in `normal` or `high` (non-extreme) volatility offer superior risk-adjusted bounce asymmetry.
-4. **Correlation Drivers:** Normalized volatility (`atr_pct_14`, `vol_24h`, `bb_bandwidth`), mean-reversion oscillators (`rsi_14`, `bb_percent_b`, `vwap_ratio`), and lagged sentiment features (`fg_value`, `fg_rolling_7d_mean`) consistently rank among the strongest linear and rank-correlated predictors of forward 4h upside moves.
-
----
-
-## 6. Multi-Model Training, Tuning, and Custom Decision Rules
-
-Implemented in [src/train.py](src/train.py) with strict chronological splitting to guarantee zero temporal leakage:
-
-- **Train Split:** `2020-01-01` through `2024-12-31`
-- **Validation Split:** `2025-01-01` through `2025-12-31` (hyperparameter tuning, early stopping, LSTM checkpointing)
-- **Test Split (Out-of-Sample):** `2026-01-01` through present
-
-### Model Architecture Matrix
-
-| Model | Role | Feature Inputs | Key Regularization / Tuning | Saved Artifact |
-| :--- | :--- | :--- | :--- | :--- |
-| `DecisionTreeClassifier` | Lecture Baseline 1 | `NUMERIC + DUMMIES` (97) | `max_depth=10`, `min_samples_leaf=50`, `class_weight='balanced'` | `models/decision_tree.joblib` |
-| `RandomForestClassifier` | Lecture Baseline 2 | `NUMERIC + DUMMIES` (97) | `n_estimators=150`, `max_depth=12`, `min_samples_leaf=50` | `models/random_forest.joblib` |
-| `XGBClassifier` (Tuned) | Advanced Model 1 | `NUMERIC + DUMMIES` (97) | Optuna TPE search (or `RandomizedSearchCV` + `TimeSeriesSplit`) over depth, LR, subsample, colsample, L1/L2, `min_child_weight`, early stopping | `models/xgboost_tuned.joblib` |
-| PyTorch `CryptoLSTMClassifier` | Advanced Model 2 | 16-bar (`4h`) sequences of Train-scaled `NUMERIC` (40) | 2-layer LSTM (`hidden_dim=64`), `LayerNorm`, `Dropout(0.25)`, `BCEWithLogitsLoss(pos_weight)`, `AdamW`, gradient clipping, early stopping | `models/lstm_classifier.pt` + `models/lstm_scaler.joblib` |
-| **Ensemble Blend** | Production Probability | `0.65 * P(XGB) + 0.35 * P(LSTM)` | Combines tree-based tabular splits with temporal sequence representations | `models/model_metadata.json` |
-
-### Custom High-Probability Decision Rule (`pred_custom_rule`)
-
-To suppress noisy mid-confidence predictions and avoid fee drag, a `BUY` signal triggers **only** when all four gates pass simultaneously:
-
-1. `pred_prob_ensemble > 0.65` (high conviction probability)
-2. `fg_value < 45` (contrarian Fear / Extreme Fear sentiment filter)
-3. `volatility_regime != "extreme"` (excludes liquidation cascades and gap whipsaws)
-4. `rsi_14 < 70` (avoids chasing overbought momentum exhaustion)
-
-Run metrics for every model (`roc_auc`, `accuracy`, `precision`, `recall`, `f1`, `precision_at_065`, and rule-level `precision`/`signal_count`) are automatically written to `models/model_metadata.json` on each training run.
+- **Vectorized Screening (`sim1_*`, `sim2_*`):** Retained for rapid diagnostics and explicitly labeled as capacity-unconstrained (sums every signal bar without concurrency caps).
+- **Exact Iterative Portfolio (`run_exact_simulation`):**
+  - Signal on bar `t` close enters at **next bar `open[t+1]`** plus `slippage_bps` (default `2.0 bps` per side; sensitivity grid `0, 2, 5, 10 bps` reported).
+  - Enforces `$10,000` starting capital, max `3` concurrent positions (max 1 per symbol), probability-scaled slot sizing with capital reinvestment, `0.10%` fee per side, conservative intrabar `2.0%` Stop-Loss (checked before `4.0%` Take-Profit), and `16-bar` timeout.
+  - Reports time-weighted **Average Exposure %**, **Return per Unit of Exposure**, **Base Rate & Lift**, **Top-Decile Precision & Median Return**, and **95% UTC-Day Block-Bootstrap Confidence Intervals** for ROC-AUC and Sharpe Ratio.
 
 ---
 
-## 7. Trading Simulations: Vectorized vs. Exact Iterative vs. Benchmark
+## 7. Limits and Methodological Caveats
 
-Implemented in [src/simulator.py](src/simulator.py), every evaluation run produces both fast vectorized screening metrics and an exact path-dependent portfolio simulation benchmarked directly against BTC/USDT Buy-and-Hold over the identical test window.
-
-### Simulation Methodologies
-
-| Engine | Columns / Mechanics | Position Sizing & Risk Rules |
-| :--- | :--- | :--- |
-| **Vector Sim 1 (Baseline)** | `sim1_gross_rev`, `sim1_net_rev` on `pred_baseline` (`prob >= 0.55`) | Fixed `$100` unit notional per signal; `0.20%` round-trip exchange fee |
-| **Vector Sim 2 (Custom Rule)** | `sim2_gross_rev`, `sim2_net_rev` on `pred_custom_rule` | Fixed `$100` unit notional per signal; `0.20%` round-trip fee + sentiment & volatility filters |
-| **Exact Iterative (`itertuples`)** | Chronological bar-by-bar portfolio loop on `pred_custom_rule` | `$10,000` initial capital; max `3` concurrent positions (max 1 per coin); dynamic slot sizing scaled by `clip((prob - 0.50) / 0.35, 0.35, 1.0)` with full capital reinvestment; `0.10%` fee per side; intrabar `2.0%` Stop-Loss (checked before TP conservatively) / `4.0%` Take-Profit / `16-bar` (`4h`) horizon timeout |
-| **Benchmark** | BTC/USDT Buy-and-Hold | `$10,000` invested in `BTC/USDT` on bar 0 after `0.10%` entry fee |
-
-### Tracked Comparison Metrics (`models/simulation_report.json`)
-
-| Metric | Vector Sim 1 (Baseline) | Vector Sim 2 (Custom Rule) | Exact Iterative Portfolio | BTC Buy-and-Hold |
-| :--- | :--- | :--- | :--- | :--- |
-| Initial Capital | `$100` / signal | `$100` / signal | `$10,000.00` | `$10,000.00` |
-| Transaction Fees | `0.20%` round-trip | `0.20%` round-trip | `0.10%` entry + `0.10%` exit | `0.10%` entry |
-| Risk Controls | None | Sentiment + Vol filter | Max 3 pos, Prob sizing, 2% SL / 4% TP | Passive hold |
-| Primary Metrics Reported | Signals, Win Rate, Gross/Net PnL, Profit Factor | Signals, Win Rate, Gross/Net PnL, Profit Factor | Final Equity, Total Return %, CAGR %, Sharpe Ratio, Max Drawdown %, 30d Rolling Returns, Win Rate, Profit Factor, Exit Reasons | Final Equity, Total Return %, CAGR %, Sharpe Ratio, Max Drawdown %, 30d Rolling Returns |
-
-Exact run values are printed to stdout by `format_simulation_report()` and persisted to `models/simulation_report.json` after running `main.py` or `notebooks/02_workflow_runner.ipynb`.
+1. **Single Out-of-Sample Test Window:** Only one `2026+` test segment exists; performance in a different macro cycle (e.g., prolonged multi-year crypto winter or regulatory shock) is unmeasured.
+2. **Correlated Universe & Overlapping Labels:** The five pairs share strong BTC market beta, and adjacent 16-bar (`4h`) targets overlap by up to 15 bars. Effective independent sample size is far smaller than raw row count, which is why day-level block bootstrapping is used instead of i.i.d. standard errors.
+3. **Universe Survivorship Bias:** Five hindsight-chosen 2026 top assets overstate historical viability compared to an uncurated 2020 exchange listing universe.
+4. **Execution Approximations:** Even with `open[t+1]` entry, `2 bps` slippage, and SL-before-TP tie-breaking, intrabar 15m OHLC simulations cannot model order-book depth during flash crashes or Binance API latency/downtime. Fee calculations assume a `0.10%` spot tier.
+5. **Unbalanced / Uncalibrated Raw Scores:** Tree and boosted models use `class_weight="balanced"` / `scale_pos_weight`, shifting raw probabilities upward. Fixed thresholds (e.g., `> 0.65`) can experience signal-rate drift across regimes; inspect `threshold_drift` and `pred_prob_calibrated` before acting on any run.
 
 ---
 
-## 8. Error Analysis and False Positive Debugging
+## 8. Two-Regime Reproduction and Automation
 
-`run_diagnostics()` in [src/simulator.py](src/simulator.py) performs automated multi-dimensional error slicing and writes complete tables into `models/simulation_report.json`:
-
-1. **By Ticker (`by_ticker`):** Compares signal count, classification precision, vectorized net PnL, exact trade win rate, and exact net PnL across `BTC/USDT`, `ETH/USDT`, `SOL/USDT`, `BNB/USDT`, and `ADA/USDT` to expose whether alpha is concentrated in high-beta altcoins or broad-based.
-2. **By Month (`by_month`):** Tracks temporal stability and regime drift across every month of the out-of-sample test period.
-3. **By Sentiment Regime (`by_sentiment_regime`) & Volatility Regime (`by_volatility_regime`):** Verifies that returns remain positive inside `fear` / `extreme_fear` while confirming the exclusion of `extreme` volatility regimes.
-4. **False Positive Feature Profile (`false_positive_debugging`):**
-   - Computes exact False Positive reduction percentage from `pred_baseline` to `pred_custom_rule`.
-   - Compares mean feature values between **False Positives (FP)** and **True Positives (TP)** across `rsi_14`, `atr_pct_14`, `vol_24h`, `ema_50_200_ratio`, `vwap_ratio`, and `fg_value`.
-   - **Key Root Causes Identified:** Baseline False Positives systematically exhibit elevated `atr_pct_14` / `vol_24h` (panic spikes that trigger 2% stop-losses before rebounding), elevated `fg_value` (crowded greed entries prone to mean reversion), and stretched `rsi_14` (late breakout chases). Filtering on `prob > 0.65`, `fg_value < 45`, `volatility_regime != "extreme"`, and `rsi_14 < 70` directly eliminates these structural failure modes.
-
----
-
-## 9. Two-Regime Reproduction Guide (Offline vs. Online)
-
-### Prerequisites (Python 3.12 on Pop!_OS / Ubuntu Linux)
+### Setup (Python 3.12 on Pop!_OS / Ubuntu Linux or Windows)
 
 ```bash
-git clone <your-repo-url> Aegis-Alpha
+git clone https://github.com/Infrixxx/Aegis-Alpha.git
 cd Aegis-Alpha
 python3.12 -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install --upgrade pip
 pip install -r requirements.txt
+# Optional: pip install -r requirements-optional.txt  (adds PyTorch LSTM, Playwright, ReportLab)
 cp .env.example .env
 ```
 
-### Regime A: Offline Mode (Instant Peer-Review Reproduction)
-
-Use `--mode offline` to reproduce feature engineering, model training/inference, Vector + Exact simulations, diagnostics, and console notifications immediately from a local SQLite database (`data/market_data.db`) or pre-saved Parquet snapshot (`data/offline_snapshot.parquet`) without waiting for a full historical Binance API download:
+### Preflight Source and Gap Check
 
 ```bash
-# Using a local Parquet snapshot or pre-populated data/market_data.db
-python main.py --mode offline --train
+python -m src.check_sources
+```
 
-# Or automatically download a hosted offline snapshot (e.g. Google Drive direct link)
+### Regime A: Offline Mode (Fast Peer-Review Reproduction)
+
+```bash
+# Default validation evaluation (no live API calls; uses local DB or data/offline_snapshot.parquet)
+python main.py --mode offline --train --skip-lstm
+
+# Download a hosted Parquet snapshot via Google Drive (with PAR1 validation & optional SHA-256)
 python main.py --mode offline \
-  --offline-url "https://drive.google.com/uc?export=download&id=<FILE_ID>" \
+  --offline-url "https://drive.google.com/uc?id=<FILE_ID>" \
   --offline-path data/offline_snapshot.parquet \
   --train
 
-# Fast CPU smoke test skipping PyTorch LSTM if GPU/RAM is constrained
-python main.py --mode offline --train --skip-lstm --tuning-trials 8
+# Evaluate frozen 2026 test period (requires explicit protocol acknowledgment)
+python main.py --mode offline --period test --confirm-frozen
 ```
 
-### Regime B: Online Mode (Full Live Incremental Pipeline)
-
-Use `--mode online` to incrementally sync all 5 trading pairs (`15m`, `2020-01-01` to present) from Binance and the full Crypto Fear & Greed Index into `data/market_data.db`, optionally exporting a fresh Parquet snapshot for offline sharing:
+### Regime B: Online & Cron Update Modes
 
 ```bash
-# Step 1 (optional standalone ingestion check)
-python -m src.data_fetcher
-python -m src.data_fetcher --summary-only
-
-# Step 2: Full online end-to-end run + model training + offline snapshot export
+# Full initial backfill + training + offline snapshot export
 python main.py --mode online --train --export-offline-snapshot
 
-# Step 3: Subsequent 15-minute live inference cycles (reuses saved models, Dry-Run orders)
-python main.py --mode online
+# Lightweight 15-minute cron execution (sync -> freshness check -> score newest closed bars -> stateful DRY-RUN)
+python main.py --mode update
 
-# Step 4: Enable Binance Spot Testnet execution (requires BINANCE_API_KEY/SECRET in .env)
-python main.py --mode online --execute-orders
+# Binance Spot Testnet execution (requires BINANCE_API_KEY/SECRET and BINANCE_TESTNET=true in .env)
+python main.py --mode update --execute-orders
+
+# Live trading is double-locked: requires BINANCE_TESTNET=false, ALLOW_LIVE_TRADING=true, AND:
+python main.py --mode update --execute-orders --i-understand-live
 ```
-
-### Interactive Notebooks
-
-```bash
-jupyter notebook notebooks/01_eda.ipynb
-jupyter notebook notebooks/02_workflow_runner.ipynb
-```
-
----
-
-## 10. Automation: Cron Schedule, Docker, Broker, and Telegram
 
 ### Pop!_OS / Linux Cron Schedule (`crontab -e`)
 
-Run incremental ingestion, live inference, dry-run/testnet execution, and Telegram notifications 1 minute after every 15-minute candle close, plus weekly Sunday model retraining at 02:00 UTC:
-
 ```cron
-# Ensure project environment and logs directory exist
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-# Live 15-minute inference and incremental SQLite sync (at :01, :16, :31, :46 past each hour)
-1,16,31,46 * * * * cd /home/$USER/Aegis-Alpha && /home/$USER/Aegis-Alpha/.venv/bin/python main.py --mode online >> /home/$USER/Aegis-Alpha/logs/cron_online.log 2>&1
+# 15-minute lightweight update (runs at :01, :16, :31, :46 past each hour; no backtest spam)
+1,16,31,46 * * * * cd /home/$USER/Aegis-Alpha && /home/$USER/Aegis-Alpha/.venv/bin/python main.py --mode update >> /home/$USER/Aegis-Alpha/logs/cron_update.log 2>&1
 
-# Weekly full model retraining (Decision Tree, Random Forest, Optuna XGBoost, PyTorch LSTM) every Sunday at 02:00
+# Weekly Sunday 02:00 UTC full sync, model retraining, and snapshot export
 0 2 * * 0 cd /home/$USER/Aegis-Alpha && /home/$USER/Aegis-Alpha/.venv/bin/python main.py --mode online --train --export-offline-snapshot >> /home/$USER/Aegis-Alpha/logs/cron_retrain.log 2>&1
 ```
 
 ### Docker Execution (`python:3.12-slim`)
 
+`.dockerignore` excludes `.env`, `data/`, `.git/`, and binary weights so secrets and large databases are never baked into image layers.
+
 ```bash
-# Build image
 docker build -t aegis-alpha:latest .
 
-# Run offline reproduction mounting local data/ and models/
-docker run --rm \
-  --env-file .env \
+docker run --rm --env-file .env \
   -v "$(pwd)/data:/app/data" \
   -v "$(pwd)/models:/app/models" \
-  aegis-alpha:latest python main.py --mode offline --train
-
-# Run online incremental cycle inside container
-docker run --rm \
-  --env-file .env \
-  -v "$(pwd)/data:/app/data" \
-  -v "$(pwd)/models:/app/models" \
-  aegis-alpha:latest python main.py --mode online
+  aegis-alpha:latest python main.py --mode offline --train --skip-lstm
 ```
 
-### Broker and Notification Graceful Fallbacks
-- **Binance Broker (`src/broker.py`):** If `BINANCE_API_KEY` or `BINANCE_API_SECRET` is empty (or `--execute-orders` is omitted), all signals execute cleanly in `DRY_RUN` mode with simulated order IDs, fees, and SL/TP levels. When keys are populated and `BINANCE_TESTNET=true`, orders route to Binance Spot Testnet via `exchange.set_sandbox_mode(True)`.
-- **Telegram Notifier (`src/notifier.py`):** If `TELEGRAM_BOT_TOKEN` or `TELEGRAM_CHAT_ID` is empty, formatted trade alerts and portfolio performance summaries gracefully print to the console without error.
+### Running Tests
+
+```bash
+pytest -v
+```
 
 ---
 
-## 11. Repository Structure and Security Controls
+## 9. Repository Structure
 
 ```text
 Aegis-Alpha/
-|-- .env.example                  # Credential template (zero hardcoded secrets)
-|-- .gitignore                    # Excludes data/, .env, *.db*, __pycache__/
-|-- Dockerfile                    # python:3.12-slim non-root container image
-|-- LICENSE                       # Repository license
-|-- README.md                     # Full project documentation (zero emojis)
-|-- main.py                       # CLI orchestrator (--mode online | offline)
-|-- requirements.txt              # Pinned Python 3.12 dependencies
-|-- data/                         # Local SQLite WAL DB & Parquet snapshots (gitignored)
-|-- models/                       # Saved joblib/PyTorch models, metadata & reports
+|-- .dockerignore                  # Excludes .env, data/, models/*.joblib|pt, logs/
+|-- .env.example                   # Env template (DATA_DIR, ALLOW_LIVE_TRADING, keys)
+|-- .github/workflows/ci.yml       # Python 3.12 CI: syntax, ASCII check, pytest, preflight
+|-- .gitignore                     # Excludes data/, .env, *.db*, heavy binary weights
+|-- Dockerfile                     # Non-root python:3.12-slim runtime image
+|-- README.md                      # Project overview, methodology, limits & quickstart
+|-- main.py                        # Testable CLI (--mode offline | online | update)
+|-- pyproject.toml                 # Pytest configuration
+|-- requirements.txt               # Pinned core dependencies
+|-- requirements-optional.txt      # Optional torch, playwright, reportlab
+|-- docs/
+|   |-- features.md                # Full 40 NUMERIC + 57 DUMMIES feature dictionary
+|   `-- Aegis_Alpha_User_Guide.pdf # Beginner-friendly illustrated manual
 |-- notebooks/
-|   |-- 01_eda.ipynb              # Target distribution, NaN audit & feature correlations
-|   `-- 02_workflow_runner.ipynb  # End-to-end modular pipeline runner & latest trades
-`-- src/
-    |-- __init__.py
-    |-- config.py                 # python-dotenv config & shared pipeline constants
-    |-- data_fetcher.py           # ccxt 15m OHLCV + Fear & Greed (API/BS4/Playwright)
-    |-- features.py               # 40 NUMERIC + 57 DUMMIES + TO_PREDICT engineering
-    |-- train.py                  # DT, RF, Optuna/RandSearch XGB, PyTorch LSTM + rules
-    |-- simulator.py              # Vector Sim 1/2, Exact itertuples Sim, Benchmark, Diagnostics
-    |-- broker.py                 # ccxt Binance Spot Testnet & Dry-Run execution
-    `-- notifier.py               # Telegram Bot API & Console fallback alerts
+|   |-- 01_eda.ipynb               # Target distributions, NaN audit & correlations
+|   `-- 02_workflow_runner.ipynb   # End-to-end modular runner
+|-- reports/
+|   `-- test_protocol.md           # Frozen evaluation protocol prior to test runs
+|-- scripts/
+|   `-- generate_guide_pdf.py      # Reproducible generator for the beginner PDF manual
+|-- src/
+|   |-- __init__.py
+|   |-- broker.py                  # Stateful spot broker (open_positions.json, exits, live guard)
+|   |-- check_sources.py           # Preflight API, credential, freshness & gap checks
+|   |-- config.py                  # Env-driven DATA_DIR/MODELS_DIR/STATE_DIR & constants
+|   |-- data_fetcher.py            # ccxt 15m OHLCV + Fear & Greed + freshness/gap audits
+|   |-- features.py                # Causal features, next-open target & dummy sets
+|   |-- notifier.py                # Redacted Telegram alerts, daily digest & failure alerts
+|   |-- simulator.py               # Next-open exact sim, controls, benchmarks, bootstrap CIs
+|   `-- train.py                   # Embargoed splits, baselines, XGBoost/LSTM, Platt & refit
+`-- tests/
+    |-- conftest.py                # Seeded synthetic OHLCV & Fear & Greed fixtures
+    |-- test_broker_and_notifier.py
+    |-- test_data_fetcher.py
+    |-- test_features.py           # Includes look-ahead invariance & next-open target tests
+    |-- test_main_and_preflight.py
+    |-- test_simulator.py          # Next-open, SL-before-TP, max-3 slot & benchmark tests
+    `-- test_train.py              # Embargo, baselines, calibration & rule gate tests
 ```
-
-### Security Controls
-- Zero hardcoded API keys, tokens, or secrets anywhere in the codebase.
-- All credentials loaded strictly via `python-dotenv` and `os.getenv()` in [src/config.py](src/config.py).
-- `.env`, `data/`, `*.db`, `*.db-wal`, and `*.db-shm` are excluded in [.gitignore](.gitignore).

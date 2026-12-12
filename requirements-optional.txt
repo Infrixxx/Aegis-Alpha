@@ -1,0 +1,4 @@
+# Optional heavy dependencies (deep learning LSTM, headless fallback scraper, PDF generation)
+torch==2.5.1
+playwright==1.49.1
+reportlab==5.0.1
